@@ -1,0 +1,306 @@
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { ArrowLeft, ArrowRight, Bookmark, Check, CheckCircle2, Clock, ExternalLink, Pencil, Quote, Undo2, Layers, Play, PlayCircle, Circle } from 'lucide-react';
+import { addCard } from '../srs';
+import { all, get, patch, put, Doc } from '../store';
+import { Bar, Markdown, useApp, useDebounced, Modal } from '../lib';
+import {
+  addSeconds, createNote, currentCourse, flatLessons, fmtMin, isDone, lessonsOf, locate, modulesOf, noteByTitle, pct,
+  resumeTarget, setComplete, setSetting, stageLessons, stagesOf, wordCount,
+} from '../model';
+
+export function Lesson() {
+  const app = useApp();
+  const target = app.route.lessonId ? locate(app.route.lessonId) : resumeTarget();
+  if (!target) {
+    return (
+      <div className="page"><div className="card empty">
+        <p>There is no lesson to open yet.</p>
+        <button className="btn primary" onClick={() => app.go({ view: 'curriculum' })}>Open My Curriculum</button>
+      </div></div>
+    );
+  }
+  return <LessonView key={target.lesson.id} lessonId={target.lesson.id} />;
+}
+
+function LessonView({ lessonId }: { lessonId: string }) {
+  const app = useApp();
+  const { lesson, module, stage } = locate(lessonId)!;
+  const course = currentCourse()!;
+  const flat = flatLessons(stage.courseId);
+  const idx = flat.findIndex((f) => f.lesson.id === lessonId);
+  const prev = flat[idx - 1], next = flat[idx + 1];
+  const prog = get('progress', lessonId) || { id: lessonId };
+  const done = !!prog.completedAt;
+  const [editing, setEditing] = useState(false);
+  const [outlineStage, setOutlineStage] = useState(stage.id);
+  const paneRef = useRef<HTMLDivElement>(null);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const [readPct, setReadPct] = useState(0);
+
+  // Remember this lesson as the place to resume.
+  useEffect(() => {
+    setSetting({ lastLessonId: lessonId, courseId: stage.courseId });
+    patch('progress', lessonId, { lastOpenedAt: Date.now() });
+  }, [lessonId]);
+
+  // Count only active study time: tab visible and input within the last minute.
+  useEffect(() => {
+    let last = Date.now(), acc = 0;
+    const mark = () => { last = Date.now(); };
+    const evs = ['pointermove', 'keydown', 'scroll', 'pointerdown', 'wheel'];
+    evs.forEach((e) => window.addEventListener(e, mark, { capture: true, passive: true }));
+    const iv = setInterval(() => {
+      if (document.visibilityState === 'visible' && Date.now() - last < 60000) acc++;
+      if (acc >= 30) { addSeconds(lessonId, acc); acc = 0; }
+    }, 1000);
+    return () => { clearInterval(iv); evs.forEach((e) => window.removeEventListener(e, mark, { capture: true } as any)); addSeconds(lessonId, acc); };
+  }, [lessonId]);
+
+  // Save and restore the reading position.
+  const scroller = () => {
+    const pane = paneRef.current, wrap = wrapRef.current;
+    return pane && pane.scrollHeight > pane.clientHeight + 4 ? pane : wrap;
+  };
+  const [savePos] = useDebounced((frac: number) => patch('progress', lessonId, { scroll: frac }), 900);
+  useLayoutEffect(() => {
+    const p = get('progress', lessonId);
+    const frac = p?.completedAt ? 0 : p?.scroll || 0; // a finished lesson reopens at the top
+    requestAnimationFrame(() => { const el = scroller(); if (el && frac) el.scrollTop = frac * (el.scrollHeight - el.clientHeight); });
+  }, [lessonId, editing]);
+  const onScroll = (e: React.UIEvent<HTMLDivElement>) => {
+    const el = e.currentTarget;
+    if (el !== scroller() || editing) return;
+    const max = el.scrollHeight - el.clientHeight;
+    const frac = max > 0 ? Math.min(1, el.scrollTop / max) : 0;
+    setReadPct(Math.round(frac * 100));
+    if (frac >= 0.9 && !get('progress', lessonId)?.readEnd) patch('progress', lessonId, { readEnd: true });
+    savePos(Number(frac.toFixed(3)));
+  };
+
+  const openWiki = (title: string) => {
+    const n = noteByTitle(title) || createNote({ title });
+    app.go({ view: 'notes', noteId: n.id });
+  };
+  const stages = stagesOf(stage.courseId);
+
+  return (
+    <div className="lesson" ref={wrapRef} onScroll={onScroll}>
+      <aside className="outline" aria-label="Course outline">
+        <button className="link back" onClick={() => app.go({ view: 'curriculum' })}><ArrowLeft size={14} /> {course.title}</button>
+        <select className="input select" id="outline-stage" aria-label="Stage" value={outlineStage} onChange={(e) => setOutlineStage(e.target.value)}>
+          {stages.map((s, i) => <option key={s.id} value={s.id}>{String(i).padStart(2, '0')} · {s.title}</option>)}
+        </select>
+        <div className="outline-progress"><Bar value={pct(stageLessons(outlineStage))} label="Stage progress" /><span className="small muted num">{pct(stageLessons(outlineStage))}%</span></div>
+        {modulesOf(outlineStage).map((m) => (
+          <div key={m.id} className="outline-module">
+            <div className="outline-title">{m.title}</div>
+            {lessonsOf(m.id).map((l) => (
+              <button key={l.id} className={`outline-item ${l.id === lessonId ? 'active' : ''}`} aria-current={l.id === lessonId ? 'true' : undefined} onClick={() => app.go({ view: 'lesson', lessonId: l.id })}>
+                <span className={`dot ${isDone(l.id) ? 'done' : get('progress', l.id)?.lastOpenedAt ? 'started' : ''}`}>{isDone(l.id) && <Check size={10} />}</span>
+                <span>{l.title}</span>
+              </button>
+            ))}
+          </div>
+        ))}
+      </aside>
+
+      <div className="lesson-pane" ref={paneRef} onScroll={onScroll}>
+        <article className="lesson-body">
+          <p className="eyebrow">Stage {stage.order} · {stage.title} · {module.title}</p>
+          <div className="lesson-titlebar">
+            <h1 className="serif">{lesson.title}</h1>
+            <div className="row-tools">
+              <button className={`icon-btn ${prog.bookmarked ? 'on' : ''}`} aria-label={prog.bookmarked ? 'Remove bookmark' : 'Bookmark lesson'} aria-pressed={!!prog.bookmarked} onClick={() => patch('progress', lessonId, { bookmarked: !prog.bookmarked })}><Bookmark size={17} /></button>
+              <button className="btn sm" onClick={() => setEditing(!editing)}>{editing ? <><Check size={14} /> Done</> : <><Pencil size={14} /> Edit</>}</button>
+            </div>
+          </div>
+          <p className="lesson-meta muted small">
+            <span><Clock size={13} /> {lesson.estMin} min planned</span>
+            <span>{fmtMin(prog.seconds || 0)} studied</span>
+            {done && <span className="ok"><CheckCircle2 size={13} /> Completed {new Date(prog.completedAt).toLocaleDateString()}</span>}
+            {!editing && lesson.content && !done && <span className="num">{readPct}% read</span>}
+          </p>
+
+          {!editing && lesson.content && <StudyPath lesson={lesson} prog={prog} done={done} />}
+          {!editing && (lesson.videos || []).length > 0 && (
+            <section className="watch" aria-label="Video lessons">
+              <h2 className="panel-title"><PlayCircle size={15} /> Video lessons</h2>
+              <ul className="videos">
+                {(lesson.videos as any[]).map((v) => {
+                  const seen = (prog.watched || []).includes(v.id);
+                  return (
+                    <li key={v.id} className={`video ${seen ? 'seen' : ''}`}>
+                      <a className="video-play" href={`https://www.youtube.com/watch?v=${v.id}${v.list ? `&list=${v.list}` : ''}`} target="_blank" rel="noopener noreferrer" aria-label={`Watch on YouTube: ${v.title}`}><Play size={18} /></a>
+                      <span className="grow">
+                        <a className="row-title" href={`https://www.youtube.com/watch?v=${v.id}${v.list ? `&list=${v.list}` : ''}`} target="_blank" rel="noopener noreferrer">{v.title}</a>
+                        <span className="muted small">{[v.channel, v.duration, 'opens on YouTube'].filter(Boolean).join(' · ')}</span>
+                      </span>
+                      <label className="check small"><input type="checkbox" checked={seen} onChange={() => patch('progress', lessonId, { watched: seen ? (prog.watched || []).filter((x: string) => x !== v.id) : [...(prog.watched || []), v.id] })} /> Watched</label>
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          )}
+          {editing ? (
+            <LessonEditor lesson={lesson} />
+          ) : lesson.content ? (
+            <>
+              <Markdown src={lesson.content} onWiki={openWiki} className="prose" />
+              {((lesson.sources || []).length > 0 || (lesson.related || []).length > 0) && (
+                <section className="refs" aria-label="Sources">
+                  {(lesson.sources || []).length > 0 && <><h2 className="panel-title">Sources for this lesson</h2>
+                    <ol>{(lesson.sources as any[]).map((r) => <li key={r.url}><a className="link" href={r.url} target="_blank" rel="noopener noreferrer">{r.title}</a></li>)}</ol></>}
+                  {(lesson.related || []).length > 0 && <><h2 className="panel-title">Related course</h2>
+                    <ul>{(lesson.related as any[]).map((r) => <li key={r.url}><a className="link" href={r.url} target="_blank" rel="noopener noreferrer">{r.title}</a></li>)}</ul></>}
+                </section>
+              )}
+            </>
+          ) : (
+            <div className="card empty outline-empty">
+              <h3>This lesson is an outline</h3>
+              {lesson.summary && <p>{lesson.summary}</p>}
+              <p className="muted measure">Its content hasn’t been written yet. Paste material from your mentor sessions or a course, or write your own, in Markdown. You can still take notes alongside it and mark it complete once you can explain the topic.</p>
+              <button className="btn primary" onClick={() => setEditing(true)}><Pencil size={15} /> Write this lesson</button>
+            </div>
+          )}
+
+          {!editing && (
+            <footer className="lesson-foot">
+              <button className="btn" disabled={!prev} onClick={() => prev && app.go({ view: 'lesson', lessonId: prev.lesson.id })}><ArrowLeft size={15} /> Previous</button>
+              {done
+                ? <button className="btn" onClick={() => setComplete(lessonId, false)}><Undo2 size={15} /> Mark as not completed</button>
+                : <button className="btn primary" onClick={() => { setComplete(lessonId, true); app.toast('Lesson completed'); }}><Check size={15} /> Mark as complete</button>}
+              <button className="btn" disabled={!next} onClick={() => next && app.go({ view: 'lesson', lessonId: next.lesson.id })}>Next <ArrowRight size={15} /></button>
+            </footer>
+          )}
+        </article>
+      </div>
+
+      <LessonNotes lesson={lesson} paneRef={paneRef} />
+    </div>
+  );
+}
+
+// The steps for studying a lesson, ticked from recorded activity only.
+function StudyPath({ lesson, prog, done }: { lesson: Doc; prog: Doc; done: boolean }) {
+  const app = useApp();
+  const vids = (lesson.videos || []).length;
+  const seen = (prog.watched || []).filter((id: string) => (lesson.videos || []).some((v: any) => v.id === id)).length;
+  const words = all('notes').filter((n) => n.lessonId === lesson.id).reduce((a, n) => a + wordCount(n.body || ''), 0);
+  const cards = all('cards').filter((c) => c.lessonId === lesson.id).length;
+  const to = (sel: string, focus?: boolean) => {
+    const el = document.querySelector<HTMLElement>(sel);
+    if (!el) return;
+    el.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
+    if (focus) setTimeout(() => el.focus({ preventScroll: true }), 350);
+  };
+  const heading = (text: string) => {
+    const h = [...document.querySelectorAll<HTMLElement>('.lesson-body .prose h2')].find((x) => x.textContent?.trim().toLowerCase() === text);
+    h?.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
+  };
+  const steps = [
+    ...(vids ? [{ k: 'watch', label: 'Watch', hint: `${seen} of ${vids} ticked`, ok: seen >= vids, run: () => to('.watch') }] : []),
+    { k: 'read', label: 'Read', hint: prog.readEnd || done ? 'Reached the end' : 'To the end, actively', ok: !!prog.readEnd || done, run: () => to('.lesson-body .prose') },
+    { k: 'notes', label: 'Write notes', hint: words ? `${words} words` : 'In your own words', ok: words >= 20, run: () => to('#lesson-note', true) },
+    { k: 'cards', label: 'Make flashcards', hint: cards ? `${cards} made` : 'Two or three', ok: cards >= 1, run: () => to('#make-card', true) },
+    { k: 'check', label: 'Practise and check', hint: 'Answer from memory', ok: done, run: () => heading('practice') },
+    { k: 'done', label: 'Mark complete', hint: done ? 'Completed' : 'When you can explain it', ok: done, run: () => to('.lesson-foot') },
+  ];
+  const next = steps.find((s) => !s.ok);
+  return (
+    <nav className="study-path" aria-label="Study path for this lesson">
+      <div className="row between">
+        <h2 className="panel-title">Study path</h2>
+        <button className="link small" onClick={() => app.go({ view: 'guide' })}>How to study a lesson</button>
+      </div>
+      <ol>
+        {steps.map((s) => (
+          <li key={s.k}>
+            <button className={`path-step ${s.ok ? 'ok' : ''} ${next === s ? 'next' : ''}`} onClick={s.run} aria-label={`${s.label}: ${s.ok ? 'done' : 'not done yet'}. ${s.hint}`}>
+              {s.ok ? <CheckCircle2 size={15} /> : <Circle size={15} />}
+              <span><b>{s.label}</b><small>{s.hint}</small></span>
+            </button>
+          </li>
+        ))}
+      </ol>
+    </nav>
+  );
+}
+
+function LessonEditor({ lesson }: { lesson: Doc }) {
+  const [f, setF] = useState({ title: lesson.title, summary: lesson.summary || '', estMin: lesson.estMin, content: lesson.content || '' });
+  const [save] = useDebounced((next: typeof f) => put('lessons', { ...get('lessons', lesson.id)!, ...next, edited: true, title: next.title.trim() || lesson.title, estMin: Number(next.estMin) || 0 }), 600);
+  const set = (fields: Partial<typeof f>) => { const next = { ...f, ...fields }; setF(next); save(next); };
+  return (
+    <div className="form">
+      <label>Title<input id="lesson-title" className="input" value={f.title} onChange={(e) => set({ title: e.target.value })} /></label>
+      <label>Summary<input id="lesson-summary" className="input" value={f.summary} onChange={(e) => set({ summary: e.target.value })} /></label>
+      <label>Planned minutes<input id="lesson-est" className="input" type="number" min={5} step={5} value={f.estMin} onChange={(e) => set({ estMin: e.target.value as any })} /></label>
+      <label>Content (Markdown; link a note with [[Note title]])
+        <textarea id="lesson-content" className="input mono tall" value={f.content} onChange={(e) => set({ content: e.target.value })} placeholder={'## Learning objectives\n\n- …\n\n## The concept\n\n…'} />
+      </label>
+      <p className="muted small">Saved automatically as you type.</p>
+    </div>
+  );
+}
+
+function LessonNotes({ lesson, paneRef }: { lesson: Doc; paneRef: React.RefObject<HTMLDivElement> }) {
+  const app = useApp();
+  const existing = all('notes').find((n) => n.lessonId === lesson.id && n.category === 'Lecture Notes');
+  const [text, setText] = useState(existing?.body || '');
+  const idRef = useRef<string | null>(existing?.id || null);
+  const [save] = useDebounced((body: string) => {
+    if (!idRef.current) {
+      if (!body.trim()) return;
+      idRef.current = createNote({ title: `Notes: ${lesson.title}`, body, category: 'Lecture Notes', lessonId: lesson.id }).id;
+    } else {
+      const n = get('notes', idRef.current);
+      if (n && n.body !== body) put('notes', { ...n, body, updatedAt: Date.now() });
+    }
+  }, 700);
+  const change = (v: string) => { setText(v); save(v); };
+  const quote = () => {
+    const sel = window.getSelection();
+    const s = sel && paneRef.current?.contains(sel.anchorNode) ? sel.toString().trim() : '';
+    if (!s) { app.toast('Select some text in the lesson first.'); return; }
+    change(`${text.trim() ? text.replace(/\s+$/, '') + '\n\n' : ''}> ${s.replace(/\n+/g, '\n> ')}\n\n`);
+  };
+  const [card, setCard] = useState<{ front: string; back: string } | null>(null);
+  const makeCard = () => {
+    const sel = window.getSelection();
+    const s = sel && paneRef.current?.contains(sel.anchorNode) ? sel.toString().trim() : '';
+    setCard({ front: '', back: s });
+  };
+  const cardCount = all('cards').filter((c) => c.lessonId === lesson.id).length;
+  const others = all('notes').filter((n) => n.lessonId === lesson.id && n.id !== idRef.current);
+  return (
+    <aside className="lesson-notes" aria-label="Lesson notes">
+      <div className="row between">
+        <h2 className="panel-title">My notes</h2>
+        <span className="muted small num">{wordCount(text)} words</span>
+      </div>
+      <textarea id="lesson-note" className="input notes-area" value={text} onChange={(e) => change(e.target.value)} placeholder={'What is the idea in your own words?\nWhat surprised you?\nWhat is still unclear?\n\nLink ideas with [[Note title]].'} />
+      <div className="row wrap">
+        <button className="btn sm" onClick={quote}><Quote size={14} /> Quote selection</button>
+        <button className="btn sm" id="make-card" onClick={makeCard}><Layers size={14} /> Make flashcard</button>
+        {idRef.current && <button className="btn sm" onClick={() => app.go({ view: 'notes', noteId: idRef.current! })}><ExternalLink size={14} /> Open in Notes</button>}
+      </div>
+      <p className="muted small">Saved automatically as a Lecture Note linked to this lesson.{cardCount > 0 && <> <button className="link" onClick={() => app.go({ view: 'revision', tab: 'cards' })}>{cardCount} flashcard{cardCount === 1 ? '' : 's'} from this lesson</button></>}</p>
+      {card && (
+        <Modal title="New flashcard from this lesson" onClose={() => setCard(null)}>
+          <div className="field"><label htmlFor="fc-front">Question (front)</label><textarea id="fc-front" className="input" rows={2} autoFocus value={card.front} onChange={(e) => setCard({ ...card, front: e.target.value })} placeholder="Ask something you should be able to answer from memory." /></div>
+          <div className="field"><label htmlFor="fc-back">Answer (back)</label><textarea id="fc-back" className="input" rows={4} value={card.back} onChange={(e) => setCard({ ...card, back: e.target.value })} placeholder="Select text in the lesson first to prefill this, then put it in your own words." /></div>
+          <div className="modal-actions"><button className="btn" onClick={() => setCard(null)}>Cancel</button>
+            <button className="btn primary" disabled={!card.front.trim() || !card.back.trim()} onClick={() => { addCard({ front: card.front.trim(), back: card.back.trim(), lessonId: lesson.id, tags: [] }); setCard(null); app.toast('Flashcard added. It is due for its first review now.'); }}>Add flashcard</button></div>
+        </Modal>
+      )}
+      {others.length > 0 && (
+        <div>
+          <h3 className="panel-sub">Other notes on this lesson</h3>
+          <ul className="list">{others.map((n) => <li key={n.id}><button className="link" onClick={() => app.go({ view: 'notes', noteId: n.id })}>{n.title}</button></li>)}</ul>
+        </div>
+      )}
+    </aside>
+  );
+}

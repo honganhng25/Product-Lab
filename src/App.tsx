@@ -1,0 +1,344 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Home as HomeIcon, Map, BookOpen, NotebookPen, Search, Zap, Flame, Settings as SettingsIcon, Menu, X,
+  Moon, Sun, ClipboardList, Repeat, BarChart3, FlaskConical, PenLine, Library, Check, CloudOff, Cloud, Copy, CalendarDays, Sparkles, Compass,
+} from 'lucide-react';
+import { useStore, status, boot, get, all, put, merge, replaceAll, retryFailed, COLLS } from './store';
+import { Ctx, Route, Confirm, Modal, saveFile, useApp } from './lib';
+import { CAPTURE_TYPES, createNote, currentCourse, flatLessons, resumeTarget, settings, setSetting, streak } from './model';
+import { restoreFromFile, prepStarter } from './backup';
+import { Home } from './views/Home';
+import { Curriculum } from './views/Curriculum';
+import { Lesson } from './views/Lesson';
+import { Notes } from './views/Notes';
+import { Settings, Roadmap } from './views/Settings';
+import { Assignments } from './views/Assignments';
+import { Revision } from './views/Revision';
+import { Projects } from './views/Projects';
+import { Journal, Resources } from './views/Journal';
+import { Planner } from './views/Planner';
+import { Analytics } from './views/Analytics';
+import { Mentor } from './views/Mentor';
+import { Guide } from './views/Guide';
+import { FocusButton } from './focus';
+import { dueCards } from './srs';
+
+const VIEWS = ['home', 'curriculum', 'lesson', 'notes', 'assignments', 'projects', 'revision', 'planner', 'analytics', 'journal', 'resources', 'mentor', 'guide', 'roadmap', 'settings'];
+// claude.ai reserves #settings, so that view lives under another hash name.
+const toHash = (v: string) => (v === 'settings' ? 'preferences' : v);
+const fromHash = (h: string) => (h === 'preferences' ? 'settings' : VIEWS.includes(h) && h !== 'settings' ? h : '');
+const NAV = [
+  { view: 'home', label: 'Home', icon: HomeIcon },
+  { view: 'curriculum', label: 'My Curriculum', icon: Map },
+  { view: 'lesson', label: 'My Lessons', icon: BookOpen },
+  { view: 'notes', label: 'Notes & Knowledge', icon: NotebookPen },
+  { view: 'assignments', label: 'Assignments', icon: ClipboardList },
+  { view: 'projects', label: 'Projects', icon: FlaskConical },
+  { view: 'revision', label: 'Revision Center', icon: Repeat },
+  { view: 'planner', label: 'Weekly Planner', icon: CalendarDays },
+  { view: 'analytics', label: 'Analytics', icon: BarChart3 },
+  { view: 'journal', label: 'Learning Journal', icon: PenLine },
+  { view: 'resources', label: 'Resources', icon: Library },
+  { view: 'mentor', label: 'AI Mentor', icon: Sparkles },
+  { view: 'guide', label: 'How to study', icon: Compass },
+];
+
+const hostTheme = document.documentElement.getAttribute('data-theme');
+function applyTheme(theme: string) {
+  const el = document.documentElement;
+  if (theme === 'light' || theme === 'dark') el.setAttribute('data-theme', theme);
+  else if (hostTheme) el.setAttribute('data-theme', hostTheme);
+  else el.removeAttribute('data-theme');
+}
+const isDark = () => {
+  const t = document.documentElement.getAttribute('data-theme');
+  return t ? t === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
+};
+
+export function App() {
+  useStore();
+  const [route, setRoute] = useState<Route>(() => {
+    return { view: fromHash(location.hash.slice(1)) || 'home' };
+  });
+  const [drawer, setDrawer] = useState(false);
+  const [palette, setPalette] = useState(false);
+  const [capture, setCapture] = useState(false);
+  const [confirm, setConfirm] = useState<Confirm | null>(null);
+  const [toast, setToast] = useState('');
+  const [manual, setManual] = useState<{ filename: string; text: string } | null>(null);
+  const toastTimer = useRef<any>(null);
+
+  useEffect(() => { boot(); }, []);
+  const theme = settings().theme;
+  useEffect(() => applyTheme(theme), [theme]);
+
+  const go = useCallback((r: Route) => {
+    setRoute(r);
+    setDrawer(false);
+    if (location.hash.slice(1) !== toHash(r.view)) history.replaceState(null, '', `#${toHash(r.view)}`);
+  }, []);
+  useEffect(() => {
+    const onHash = () => { const h = fromHash(location.hash.slice(1)); if (h) setRoute((r) => (r.view === h ? r : { view: h })); };
+    window.addEventListener('hashchange', onHash);
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setPalette((p) => !p); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => { window.removeEventListener('hashchange', onHash); window.removeEventListener('keydown', onKey); };
+  }, []);
+
+  const api = useMemo(() => ({
+    route, go,
+    confirm: (c: Confirm) => setConfirm(c),
+    toast: (msg: string) => { setToast(msg); clearTimeout(toastTimer.current); toastTimer.current = setTimeout(() => setToast(''), 3200); },
+    openPalette: () => setPalette(true),
+    openCapture: () => setCapture(true),
+    exportText: async (filename: string, text: string, mime?: string) => {
+      const r = await saveFile(filename, text, mime);
+      if (r === 'saved') api.toast(`Saved ${filename}`);
+      else if (r === 'manual') setManual({ filename, text });
+    },
+  }), [route, go]) as any;
+
+  if (status.phase === 'loading' || status.phase === 'slow') {
+    return (
+      <div className="center-screen">
+        <div className="brand-mark">PL</div>
+        <p className="muted">{status.phase === 'slow' ? 'Your saved data can\u2019t be reached yet. Still trying\u2026' : 'Opening your lab\u2026'}</p>
+      </div>
+    );
+  }
+  if (status.phase === 'unconfirmed') {
+    return (
+      <div className="center-screen">
+        <div className="brand-mark">PL</div>
+        <h1 className="serif">Couldn’t confirm your saved data</h1>
+        <p className="muted measure">The connection to your saved data did not answer in full, so nothing is shown to avoid overwriting it. {status.error}</p>
+        <button className="btn primary" onClick={() => { status.phase = 'loading'; boot(); }}>Try again</button>
+      </div>
+    );
+  }
+  if (!get('meta', 'app')) return <Ctx.Provider value={api}><Setup /></Ctx.Provider>;
+
+  const st = streak();
+  const View = ({ home: Home, curriculum: Curriculum, lesson: Lesson, notes: Notes, roadmap: Roadmap, settings: Settings, assignments: Assignments, projects: Projects, revision: Revision, planner: Planner, analytics: Analytics, journal: Journal, resources: Resources, mentor: Mentor, guide: Guide } as any)[route.view] || Home;
+  const due = dueCards().length;
+
+  return (
+    <Ctx.Provider value={api}>
+      <div className={`shell ${drawer ? 'drawer-open' : ''}`}>
+        <aside className="sidebar" aria-label="Main navigation">
+          <div className="brand">
+            <span className="brand-mark sm">PL</span>
+            <span className="brand-name">Product Lab</span>
+            <button className="icon-btn only-mobile" aria-label="Close menu" onClick={() => setDrawer(false)}><X size={18} /></button>
+          </div>
+          <nav className="nav">
+            {NAV.map((n) => (
+              <button key={n.view} className={`nav-item ${route.view === n.view ? 'active' : ''}`} aria-current={route.view === n.view ? 'page' : undefined} onClick={() => go({ view: n.view })}>
+                <n.icon size={16} /> <span>{n.label}</span>{n.view === 'revision' && due > 0 && <span className="vtag">{due}</span>}
+              </button>
+            ))}
+          </nav>
+          <div className="sidebar-foot">
+            <button className={`nav-item ${route.view === 'settings' ? 'active' : ''}`} onClick={() => go({ view: 'settings' })}>
+              <SettingsIcon size={16} /> <span>Settings & data</span>
+            </button>
+            <SaveStatus />
+          </div>
+        </aside>
+        <div className="scrim" onClick={() => setDrawer(false)} />
+
+        <div className="main">
+          <header className="topbar">
+            <button className="icon-btn only-mobile" aria-label="Open menu" onClick={() => setDrawer(true)}><Menu size={18} /></button>
+            <button className="search-btn" onClick={() => setPalette(true)}>
+              <Search size={15} /> <span>Search everything, or run an action</span> <kbd>⌘K</kbd>
+            </button>
+            <div className="topbar-right">
+              <FocusButton />
+              <button className="btn" onClick={() => setCapture(true)}><Zap size={15} /> <span className="hide-sm">Quick capture</span></button>
+              <button className={`streak ${st.today ? 'on' : ''}`} onClick={() => go({ view: 'home' })} title={st.today ? 'Today counts toward your streak' : 'To count today: complete a lesson, study 10 focused minutes, review 5 cards, submit an assignment or write a reflection'}>
+                <Flame size={15} /> <span className="num">{st.current}</span><span className="hide-sm">&nbsp;day{st.current === 1 ? '' : 's'}</span>
+              </button>
+              <button className="icon-btn" aria-label="Switch between light and dark" onClick={() => setSetting({ theme: isDark() ? 'light' : 'dark' })}>
+                {isDark() ? <Sun size={17} /> : <Moon size={17} />}
+              </button>
+            </div>
+          </header>
+          {status.mode === 'local' && (window as any).claude && (
+            <div className="banner"><CloudOff size={14} /> Your account’s saved data isn’t available in this view, so changes stay in this browser only.</div>
+          )}
+          <main className={`content view-${route.view}`} key={route.view + (route.tab || '')}>
+            <View />
+          </main>
+        </div>
+      </div>
+
+      {palette && <Palette onClose={() => setPalette(false)} />}
+      {capture && <Capture onClose={() => setCapture(false)} />}
+      {confirm && (
+        <Modal title={confirm.title} onClose={() => setConfirm(null)}>
+          {confirm.body && <p className="muted">{confirm.body}</p>}
+          <div className="modal-actions">
+            <button className="btn" onClick={() => setConfirm(null)}>Cancel</button>
+            <button className={`btn ${confirm.danger ? 'danger' : 'primary'}`} autoFocus onClick={() => { confirm.onYes(); setConfirm(null); }}>{confirm.action}</button>
+          </div>
+        </Modal>
+      )}
+      {manual && (
+        <Modal title={`Copy ${manual.filename}`} onClose={() => setManual(null)} wide>
+          <p className="muted">This view can’t save files directly. Copy the content and paste it into a file named <b>{manual.filename}</b>.</p>
+          <textarea className="input mono" readOnly rows={12} value={manual.text} id="manual-export" />
+          <div className="modal-actions">
+            <button className="btn" onClick={() => setManual(null)}>Close</button>
+            <button className="btn primary" onClick={() => navigator.clipboard.writeText(manual.text).then(() => api.toast('Copied'), () => api.toast('Copy was blocked. Select the text and copy it.'))}><Copy size={15} /> Copy</button>
+          </div>
+        </Modal>
+      )}
+      {toast && <div className="toast" role="status">{toast}</div>}
+    </Ctx.Provider>
+  );
+}
+
+function SaveStatus() {
+  const where = status.mode === 'db' ? 'your Claude account' : 'this browser';
+  if (status.save === 'error')
+    return <button className="save-status err" onClick={retryFailed}><CloudOff size={13} /> Some changes didn’t save. Retry</button>;
+  if (status.save === 'saving') return <div className="save-status"><Cloud size={13} /> Saving…</div>;
+  return <div className="save-status"><Check size={13} /> Saved to {where}</div>;
+}
+
+// ---------- first run ----------
+function Setup() {
+  const app = useApp();
+  const [busy, setBusy] = useState('');
+  const fileRef = useRef<HTMLInputElement>(null);
+  const install = async () => {
+    setBusy('Installing the academy…');
+    try {
+      const res = await fetch('./starter.json');
+      const starter = await res.json();
+      merge(prepStarter(starter.data));
+      put('meta', { id: 'app', schema: 1, installedAt: Date.now() });
+      put('meta', { id: 'settings', ...(get('meta', 'settings') || {}), contentVersion: starter.contentVersion || 1 });
+    } catch { setBusy(''); app.toast('The starter curriculum couldn’t be loaded. Check your connection and try again.'); }
+  };
+  return (
+    <div className="center-screen setup">
+      <div className="brand-mark">PL</div>
+      <h1 className="serif">Product Lab</h1>
+      <p className="tagline serif">Learn with intention. Build with evidence. Grow with consistency.</p>
+      <p className="muted measure">
+        Your personal academy starts with the Product Management curriculum: nine stages and 101 written
+        lessons, each with sources and video lessons, plus a small set of examples marked as demo: linked notes, an assignment, a product teardown, a PRD project and flashcards. Everything is editable.
+      </p>
+      <div className="setup-actions">
+        <button className="btn primary lg" disabled={!!busy} onClick={install}>{busy || 'Install the Product Management Academy'}</button>
+        <button className="btn" disabled={!!busy} onClick={() => put('meta', { id: 'app', schema: 1, installedAt: Date.now() })}>Start empty</button>
+        <button className="btn" disabled={!!busy} onClick={() => fileRef.current?.click()}>Restore a backup</button>
+        <input ref={fileRef} type="file" accept=".json,application/json" hidden id="setup-restore" onChange={(e) => restoreFromFile(e.target.files?.[0], app)} />
+      </div>
+      <p className="muted small">{status.mode === 'db' ? 'Saved to your Claude account, so it follows you across devices.' : 'Saved in this browser only.'}</p>
+      {status.save === 'saving' && <p className="muted small">Saving… {status.pendingWrites} left</p>}
+    </div>
+  );
+}
+
+// ---------- command palette ----------
+function Palette({ onClose }: { onClose: () => void }) {
+  const app = useApp();
+  const [q, setQ] = useState('');
+  const [sel, setSel] = useState(0);
+  const items = useMemo(() => {
+    const out: { label: string; hint: string; run: () => void }[] = [];
+    const resume = resumeTarget();
+    if (resume) out.push({ label: `Resume: ${resume.lesson.title}`, hint: 'Action', run: () => app.go({ view: 'lesson', lessonId: resume.lesson.id }) });
+    out.push({ label: 'New note', hint: 'Action', run: () => app.go({ view: 'notes', noteId: createNote().id }) });
+    out.push({ label: 'Quick capture', hint: 'Action', run: () => app.openCapture() });
+    out.push({ label: 'Open knowledge graph', hint: 'Action', run: () => app.go({ view: 'notes', tab: 'graph' }) });
+    out.push({ label: 'Start revision session', hint: 'Action', run: () => app.go({ view: 'revision', tab: 'review' }) });
+    out.push({ label: 'Add assignment', hint: 'Action', run: () => app.go({ view: 'assignments', id: 'new' }) });
+    out.push({ label: 'Write journal entry', hint: 'Action', run: () => app.go({ view: 'journal' }) });
+    out.push({ label: 'Plan my week', hint: 'Action', run: () => app.go({ view: 'planner' }) });
+    out.push({ label: 'Ask the AI mentor', hint: 'Action', run: () => app.go({ view: 'mentor' }) });
+    out.push({ label: 'Back up my data', hint: 'Action', run: () => app.go({ view: 'settings' }) });
+    for (const n of NAV) out.push({ label: n.label, hint: 'Page', run: () => app.go({ view: n.view }) });
+    out.push({ label: 'Settings & data', hint: 'Page', run: () => app.go({ view: 'settings' }) });
+    out.push({ label: 'Roadmap', hint: 'Page', run: () => app.go({ view: 'roadmap' }) });
+    const course = currentCourse();
+    if (course) for (const f of flatLessons(course.id)) out.push({ label: f.lesson.title, hint: `Lesson · ${f.stage.title}`, run: () => app.go({ view: 'lesson', lessonId: f.lesson.id }) });
+    for (const n of all('notes')) out.push({ label: n.title, hint: `Note · ${n.inbox ? 'Inbox' : n.category}`, run: () => app.go({ view: 'notes', noteId: n.id }), body: n.body + ' ' + (n.tags || []).join(' ') } as any);
+    const more: [string, string, string, string?][] = [['assignments', 'Assignment', 'assignments'], ['projects', 'Project', 'projects', 'projects'], ['teardowns', 'Teardown', 'projects', 'teardowns'], ['decisions', 'Decision', 'projects', 'decisions'], ['resources', 'Resource', 'resources'], ['journal', 'Journal', 'journal']];
+    for (const [coll, hint, view, tab] of more) for (const d of all(coll as any)) out.push({ label: d.title || d.product || d.date || 'Untitled', hint, run: () => app.go({ view, tab, id: d.id }), body: [d.brief, d.notes, d.body, d.context, d.problem].filter(Boolean).join(' ') } as any);
+    return out;
+  }, []);
+  const shown = useMemo(() => {
+    const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
+    const match = (it: any) => terms.every((t) => (it.label + ' ' + it.hint + ' ' + (it.body || '')).toLowerCase().includes(t));
+    return (terms.length ? items.filter(match) : items.slice(0, 9)).slice(0, 40);
+  }, [q, items]);
+  useEffect(() => setSel(0), [q]);
+  const run = (it: any) => { onClose(); it.run(); };
+  return (
+    <div className="overlay top" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className="palette" role="dialog" aria-label="Search and commands">
+        <div className="palette-input">
+          <Search size={16} />
+          <input
+            id="palette-q" autoFocus placeholder="Search lessons, notes, assignments, projects, or run an action" value={q} aria-label="Search"
+            onChange={(e) => setQ(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') onClose();
+              if (e.key === 'ArrowDown') { e.preventDefault(); setSel((s) => Math.min(shown.length - 1, s + 1)); }
+              if (e.key === 'ArrowUp') { e.preventDefault(); setSel((s) => Math.max(0, s - 1)); }
+              if (e.key === 'Enter' && shown[sel]) run(shown[sel]);
+            }}
+          />
+        </div>
+        <div className="palette-list">
+          {shown.map((it, i) => (
+            <button key={i} className={`palette-item ${i === sel ? 'sel' : ''}`} onMouseEnter={() => setSel(i)} onClick={() => run(it)}>
+              <span>{it.label}</span><span className="muted small">{it.hint}</span>
+            </button>
+          ))}
+          {!shown.length && <div className="empty small">Nothing matches “{q}”.</div>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ---------- quick capture ----------
+function Capture({ onClose }: { onClose: () => void }) {
+  const app = useApp();
+  const [type, setType] = useState(CAPTURE_TYPES[0]);
+  const [text, setText] = useState('');
+  const save = () => {
+    const t = text.trim();
+    if (!t) return;
+    const first = t.split('\n')[0];
+    createNote({ title: first.length > 70 ? first.slice(0, 67) + '…' : first, body: t, inbox: true, category: 'Personal Insights', tags: [type.toLowerCase()] });
+    app.toast('Captured to your inbox');
+    onClose();
+  };
+  return (
+    <Modal title="Quick capture" onClose={onClose}>
+      <div className="chips" role="radiogroup" aria-label="Kind of capture">
+        {CAPTURE_TYPES.map((t) => (
+          <button key={t} role="radio" aria-checked={type === t} className={`chip ${type === t ? 'on' : ''}`} onClick={() => setType(t)}>{t}</button>
+        ))}
+      </div>
+      <textarea
+        id="capture-text" className="input" rows={5} autoFocus value={text} placeholder="Write it down before it goes. The first line becomes the title."
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') save(); }}
+      />
+      <div className="modal-actions">
+        <span className="muted small grow">Lands in Notes → Inbox. Ctrl/⌘ + Enter saves.</span>
+        <button className="btn" onClick={onClose}>Cancel</button>
+        <button className="btn primary" disabled={!text.trim()} onClick={save}>Save to inbox</button>
+      </div>
+    </Modal>
+  );
+}

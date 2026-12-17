@@ -1,0 +1,146 @@
+
+## s0 Product Management Foundations
+  # What Product Management is
+    - s0m0l0 | What is a product? (already written, do not rewrite)
+    - s0m0l1 | What a Product Manager actually does (already written, do not rewrite)
+    - s0m0l2 | PM vs Product Owner vs Project Manager vs PMM (already written, do not rewrite)
+  # How product teams work
+    - s0m1l0 | The product lifecycle and development process
+    - s0m1l1 | Cross-functional teams: design, engineering, data, marketing
+    - s0m1l2 | Types of PM: B2B, B2C, platform, growth, technical, AI
+  # The product mindset
+    - s0m2l0 | Product mindset vs project mindset
+    - s0m2l1 | Product-led organisations
+    - s0m2l2 | Product Management in Vietnamese and international companies
+
+## s1 Product Thinking & Problem Discovery
+  # Framing problems
+    - s1m0l0 | Problem space vs solution space
+    - s1m0l1 | Problem identification and framing
+    - s1m0l2 | Root-cause analysis
+  # Understanding users
+    - s1m1l0 | Users and their contexts
+    - s1m1l1 | Personas and their limitations
+    - s1m1l2 | Jobs-to-be-Done
+    - s1m1l3 | User journey mapping and pain points
+  # From insight to opportunity
+    - s1m2l0 | Opportunity identification
+    - s1m2l1 | Hypotheses, assumptions and validation
+    - s1m2l2 | Design Thinking and Lean Startup
+    - s1m2l3 | Opportunity Solution Trees
+
+## s2 Product Strategy & Business Understanding
+  # Vision and strategy
+    - s2m0l0 | Product vision and mission
+    - s2m0l1 | Business strategy vs product strategy
+    - s2m0l2 | Strategic trade-offs
+    - s2m0l3 | Product goals and OKRs
+  # Markets and competition
+    - s2m1l0 | Market research and competitive analysis
+    - s2m1l1 | Segmentation and positioning
+    - s2m1l2 | Market sizing: TAM, SAM, SOM
+    - s2m1l3 | Competitive advantage and differentiation
+  # Business models
+    - s2m2l0 | Value proposition and the Value Proposition Canvas
+    - s2m2l1 | Business and revenue models
+    - s2m2l2 | Business Model Canvas
+    - s2m2l3 | Product-market fit
+
+## s3 User Research, UX & Product Design
+  # Research methods
+    - s3m0l0 | Qualitative vs quantitative research
+    - s3m0l1 | User interview techniques
+    - s3m0l2 | Surveys and their limits
+    - s3m0l3 | Behavioural observation
+  # Experience design
+    - s3m1l0 | Customer journey mapping
+    - s3m1l1 | Information architecture
+    - s3m1l2 | User flows and wireframes
+    - s3m1l3 | UX principles and accessibility
+  # Validating solutions
+    - s3m2l0 | MVP and prototyping
+    - s3m2l1 | Usability testing
+    - s3m2l2 | Collaborating with designers
+
+## s4 Product Planning & Prioritization
+  # Prioritisation
+    - s4m0l0 | Why prioritisation is about saying no
+    - s4m0l1 | RICE and ICE
+    - s4m0l2 | MoSCoW and Value vs Effort
+    - s4m0l3 | Impact mapping
+  # Roadmaps
+    - s4m1l0 | Product roadmaps
+    - s4m1l1 | Scope management and trade-off decisions
+    - s4m1l2 | Backlog management
+  # Requirements
+    - s4m2l0 | Product requirements and specifications
+    - s4m2l1 | User stories
+    - s4m2l2 | Acceptance criteria
+    - s4m2l3 | Writing a PRD
+
+## s5 Product Delivery & Technical Collaboration
+  # Agile delivery
+    - s5m0l0 | The product development lifecycle
+    - s5m0l1 | Agile, Scrum and Kanban
+    - s5m0l2 | Sprint planning and backlog refinement
+    - s5m0l3 | Reviews and retrospectives
+  # Technology for PMs
+    - s5m1l0 | Front end vs back end
+    - s5m1l1 | APIs and system architecture basics
+    - s5m1l2 | Databases and data structures, conceptually
+    - s5m1l3 | Technical feasibility and trade-offs
+  # Shipping
+    - s5m2l0 | QA and testing
+    - s5m2l1 | Release management
+    - s5m2l2 | Stakeholder management
+    - s5m2l3 | Cross-functional communication
+
+## s6 Product Analytics & Growth
+  # Metrics
+    - s6m0l0 | Data-informed decision-making
+    - s6m0l1 | Product metrics, KPIs and the North Star Metric
+    - s6m0l2 | AARRR: acquisition to referral
+    - s6m0l3 | Engagement: DAU, WAU, MAU
+  # Analysis
+    - s6m1l0 | Conversion funnels
+    - s6m1l1 | Cohort analysis
+    - s6m1l2 | Retention and churn
+    - s6m1l3 | Analytics tools and event tracking
+  # Experiments and growth
+    - s6m2l0 | A/B testing
+    - s6m2l1 | Statistical significance fundamentals
+    - s6m2l2 | Growth loops
+    - s6m2l3 | Improving products with data
+
+## s7 Advanced Product Management
+  # Scaling
+    - s7m0l0 | Assessing product-market fit
+    - s7m0l1 | Scaling digital products
+    - s7m0l2 | Growth vs retention trade-offs
+    - s7m0l3 | Product monetisation
+  # Product contexts
+    - s7m1l0 | B2B vs B2C product strategy
+    - s7m1l1 | Platform and ecosystem thinking
+    - s7m1l2 | Product-led growth
+    - s7m1l3 | AI-powered products and responsible AI
+  # Leadership
+    - s7m2l0 | Product portfolio management
+    - s7m2l1 | Organisational alignment and advanced stakeholder management
+    - s7m2l2 | Product leadership and decision-making
+
+## s8 Capstone Project & Career Preparation
+  # Discover and define
+    - s8m0l0 | Problem discovery and research
+    - s8m0l1 | User segmentation and JTBD
+    - s8m0l2 | Problem definition
+    - s8m0l3 | Market and competitor analysis
+  # Decide and design
+    - s8m1l0 | Product vision and strategy
+    - s8m1l1 | Solution exploration and MVP definition
+    - s8m1l2 | User flows and prototype
+    - s8m1l3 | Prioritisation, PRD and roadmap
+  # Deliver and present
+    - s8m2l0 | Technical and delivery considerations
+    - s8m2l1 | Metrics and experimentation
+    - s8m2l2 | Final presentation
+    - s8m2l3 | Portfolio, CV and PM interviews
