@@ -2,7 +2,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Bookmark, Check, CheckCircle2, Clock, ExternalLink, Pencil, Quote, Undo2, Layers, Play, PlayCircle, Circle } from 'lucide-react';
 import { addCard } from '../srs';
 import { all, get, patch, put, Doc } from '../store';
-import { Bar, Markdown, useApp, useDebounced, Modal } from '../lib';
+import { Bar, useApp, useDebounced, Modal } from '../lib';
+import { HighlightableLesson } from '../components/HighlightableLesson';
 import {
   addSeconds, createNote, currentCourse, flatLessons, fmtMin, isDone, lessonsOf, locate, modulesOf, noteByTitle, pct,
   resumeTarget, setComplete, setSetting, stageLessons, stagesOf, wordCount,
@@ -63,6 +64,7 @@ function LessonView({ lessonId }: { lessonId: string }) {
   };
   const [savePos] = useDebounced((frac: number) => patch('progress', lessonId, { scroll: frac }), 900);
   useLayoutEffect(() => {
+    if (app.route.highlightId) return;
     const p = get('progress', lessonId);
     const frac = p?.completedAt ? 0 : p?.scroll || 0; // a finished lesson reopens at the top
     requestAnimationFrame(() => { const el = scroller(); if (el && frac) el.scrollTop = frac * (el.scrollHeight - el.clientHeight); });
@@ -146,7 +148,15 @@ function LessonView({ lessonId }: { lessonId: string }) {
             <LessonEditor lesson={lesson} />
           ) : lesson.content ? (
             <>
-              <Markdown src={lesson.content} onWiki={openWiki} className="prose" />
+              <HighlightableLesson
+                lesson={lesson}
+                stageTitle={`Stage ${stage.order} · ${stage.title}`}
+                moduleTitle={module.title}
+                onWiki={openWiki}
+                paneRef={paneRef}
+                jumpHighlightId={app.route.highlightId}
+                jumpNonce={app.route.jumpNonce}
+              />
               {((lesson.sources || []).length > 0 || (lesson.related || []).length > 0) && (
                 <section className="refs" aria-label="Sources">
                   {(lesson.sources || []).length > 0 && <><h2 className="panel-title">Sources for this lesson</h2>

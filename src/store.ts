@@ -9,7 +9,7 @@ export const COLLS = [
   'progress', 'notes', 'sessions', 'activity', 'wins',
   // V2-V5
   'assignments', 'cards', 'reviews', 'explains', 'journal', 'projects', 'teardowns',
-  'decisions', 'resources', 'plan', 'goals', 'chats',
+  'decisions', 'resources', 'plan', 'goals', 'chats', 'highlights',
 ] as const;
 export type Coll = (typeof COLLS)[number];
 export type Doc = { id: string; [k: string]: any };

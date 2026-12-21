@@ -64,7 +64,7 @@ export function App() {
   const [palette, setPalette] = useState(false);
   const [capture, setCapture] = useState(false);
   const [confirm, setConfirm] = useState<Confirm | null>(null);
-  const [toast, setToast] = useState('');
+  const [toast, setToast] = useState<{ msg: string; action?: { label: string; run: () => void } } | null>(null);
   const [manual, setManual] = useState<{ filename: string; text: string } | null>(null);
   const toastTimer = useRef<any>(null);
 
@@ -90,7 +90,11 @@ export function App() {
   const api = useMemo(() => ({
     route, go,
     confirm: (c: Confirm) => setConfirm(c),
-    toast: (msg: string) => { setToast(msg); clearTimeout(toastTimer.current); toastTimer.current = setTimeout(() => setToast(''), 3200); },
+    toast: (msg: string, action?: { label: string; run: () => void }) => {
+      setToast({ msg, action });
+      clearTimeout(toastTimer.current);
+      toastTimer.current = setTimeout(() => setToast(null), action ? 4200 : 3200);
+    },
     openPalette: () => setPalette(true),
     openCapture: () => setCapture(true),
     exportText: async (filename: string, text: string, mime?: string) => {
@@ -196,7 +200,24 @@ export function App() {
           </div>
         </Modal>
       )}
-      {toast && <div className="toast" role="status">{toast}</div>}
+      {toast && (
+        <div className="toast" role="status">
+          <span>{toast.msg}</span>
+          {toast.action && (
+            <button
+              type="button"
+              className="toast-action"
+              onClick={() => {
+                const fn = toast.action!.run;
+                setToast(null);
+                fn();
+              }}
+            >
+              {toast.action.label}
+            </button>
+          )}
+        </div>
+      )}
     </Ctx.Provider>
   );
 }
@@ -214,7 +235,7 @@ function Setup() {
   const app = useApp();
   const [busy, setBusy] = useState('');
   const fileRef = useRef<HTMLInputElement>(null);
-  const install = async () => {
+  const install = useCallback(async () => {
     setBusy('Installing the academy…');
     try {
       const res = await fetch('./starter.json');
@@ -223,7 +244,10 @@ function Setup() {
       put('meta', { id: 'app', schema: 1, installedAt: Date.now() });
       put('meta', { id: 'settings', ...(get('meta', 'settings') || {}), contentVersion: starter.contentVersion || 1 });
     } catch { setBusy(''); app.toast('The starter curriculum couldn’t be loaded. Check your connection and try again.'); }
-  };
+  }, [app]);
+  useEffect(() => {
+    if (new URLSearchParams(location.search).get('autostart') === '1') install();
+  }, [install]);
   return (
     <div className="center-screen setup">
       <div className="brand-mark">PL</div>
@@ -269,8 +293,14 @@ function Palette({ onClose }: { onClose: () => void }) {
     const course = currentCourse();
     if (course) for (const f of flatLessons(course.id)) out.push({ label: f.lesson.title, hint: `Lesson · ${f.stage.title}`, run: () => app.go({ view: 'lesson', lessonId: f.lesson.id }) });
     for (const n of all('notes')) out.push({ label: n.title, hint: `Note · ${n.inbox ? 'Inbox' : n.category}`, run: () => app.go({ view: 'notes', noteId: n.id }), body: n.body + ' ' + (n.tags || []).join(' ') } as any);
-    const more: [string, string, string, string?][] = [['assignments', 'Assignment', 'assignments'], ['projects', 'Project', 'projects', 'projects'], ['teardowns', 'Teardown', 'projects', 'teardowns'], ['decisions', 'Decision', 'projects', 'decisions'], ['resources', 'Resource', 'resources'], ['journal', 'Journal', 'journal']];
+    const more: [string, string, string, string?][] = [['assignments', 'Assignment', 'assignments'], ['projects', 'Project', 'projects', 'projects'], ['teardowns', 'Teardown', 'projects', 'teardowns'], ['decisions', 'Decision', 'projects', 'decisions'], ['resources', 'Resource', 'resources'], ['journal', 'Journal', 'journal', 'entries']];
     for (const [coll, hint, view, tab] of more) for (const d of all(coll as any)) out.push({ label: d.title || d.product || d.date || 'Untitled', hint, run: () => app.go({ view, tab, id: d.id }), body: [d.brief, d.notes, d.body, d.context, d.problem].filter(Boolean).join(' ') } as any);
+    for (const h of all('highlights')) out.push({
+      label: h.text.length > 72 ? `${h.text.slice(0, 69)}…` : h.text,
+      hint: `Highlight · ${h.lessonTitle}`,
+      run: () => app.go({ view: 'lesson', lessonId: h.lessonId, highlightId: h.id, jumpNonce: Date.now() }),
+      body: `${h.text} ${h.lessonTitle} ${h.stageTitle || ''}`,
+    } as any);
     return out;
   }, []);
   const shown = useMemo(() => {

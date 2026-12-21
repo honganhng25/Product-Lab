@@ -104,7 +104,11 @@ export const addModule = (stageId: string, title: string) =>
   put('modules', { id: uid(), stageId, title, description: '', order: modulesOf(stageId).length });
 export const addLesson = (moduleId: string, title: string) =>
   put('lessons', { id: uid(), moduleId, title, summary: '', content: '', estMin: 30, order: lessonsOf(moduleId).length });
-export function deleteLesson(id: string) { remove('lessons', id); remove('progress', id); }
+export function deleteLesson(id: string) {
+  remove('lessons', id);
+  remove('progress', id);
+  all('highlights').filter((h) => h.lessonId === id).forEach((h) => remove('highlights', h.id));
+}
 export function deleteModule(id: string) { lessonsOf(id).forEach((l) => deleteLesson(l.id)); remove('modules', id); }
 export function deleteStage(id: string) { modulesOf(id).forEach((m) => deleteModule(m.id)); remove('stages', id); }
 export function deleteCourse(id: string) { stagesOf(id).forEach((s) => deleteStage(s.id)); remove('courses', id); }

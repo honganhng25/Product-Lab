@@ -3,6 +3,8 @@ import { useApp } from '../lib';
 import { Records, Config, Field, Tabs } from '../records';
 import { currentCourse, dayKey, logOncePerDay, stagesOf, wordCount } from '../model';
 import { evidence } from '../insight';
+import { HighlightsJournal } from '../components/HighlightsJournal';
+import { allHighlights } from '../highlights';
 
 const a = (key: string, label: string): Field => ({ key, label, type: 'area', rows: 2 });
 const DAILY = [a('learned', 'What did I learn today?'), a('challenge', 'What was the most challenging concept?'), a('changed', 'What did I understand differently?'), a('question', 'What question remains unanswered?'), a('apply', 'How could I apply this knowledge?')];
@@ -26,12 +28,24 @@ const journalCfg: Config = {
   bottom: (d) => { if (words(d) >= 50 && d.date === dayKey()) queueMicrotask(() => logOncePerDay('journal_written', d.title, d.id)); return <p className="muted small num">{words(d)} words{words(d) < 50 ? ' · 50 make it count as a learning day' : ''}</p>; },
 };
 
-const TABS: [string, string][] = [['entries', 'Entries'], ['timeline', 'Learning timeline']];
 export function Journal() {
   const app = useApp();
-  const tab = app.route.tab === 'timeline' ? 'timeline' : 'entries';
-  const tabs = <Tabs view="journal" tabs={TABS} current={tab} />;
-  return tab === 'timeline' ? <Timeline tabs={tabs} /> : <Records cfg={journalCfg} tabs={tabs} />;
+  const hlCount = allHighlights().length;
+  const tab =
+    app.route.tab === 'timeline'
+      ? 'timeline'
+      : app.route.tab === 'entries' || (app.route.id && app.route.tab !== 'highlights')
+        ? 'entries'
+        : 'highlights';
+  const tabList: [string, string][] = [
+    ['highlights', hlCount ? `Highlights (${hlCount})` : 'Highlights'],
+    ['entries', 'Entries'],
+    ['timeline', 'Learning timeline'],
+  ];
+  const tabs = <Tabs view="journal" tabs={tabList} current={tab} />;
+  if (tab === 'timeline') return <Timeline tabs={tabs} />;
+  if (tab === 'entries') return <Records cfg={journalCfg} tabs={tabs} />;
+  return <HighlightsJournal tabs={tabs} />;
 }
 
 function Timeline({ tabs }: { tabs: any }) {
@@ -60,6 +74,15 @@ function Timeline({ tabs }: { tabs: any }) {
   for (const g of all('goals')) if (g.kind === 'milestone' && g.doneAt) ev.push({ ts: g.doneAt, label: 'Milestone reached', text: g.title });
   for (const w of all('wins')) if (w.text) ev.push({ ts: w.ts, label: 'New ability', text: w.text });
   for (const j of all('journal')) if (words(j) >= 50) ev.push({ ts: j.createdAt, label: `${j.type} reflection`, text: j.title, go: () => app.go({ view: 'journal', tab: 'entries', id: j.id }) });
+  for (const h of allHighlights()) {
+    const snippet = h.text.length > 96 ? `${h.text.slice(0, 93)}…` : h.text;
+    ev.push({
+      ts: h.createdAt,
+      label: `Highlight · ${get('lessons', h.lessonId)?.title || h.lessonTitle}`,
+      text: `“${snippet}”`,
+      go: () => app.go({ view: 'lesson', lessonId: h.lessonId, highlightId: h.id, jumpNonce: Date.now() }),
+    });
+  }
   ev.sort((x, y) => y.ts - x.ts);
   return (
     <div className="page narrow">

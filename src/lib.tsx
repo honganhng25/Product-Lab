@@ -4,13 +4,14 @@ import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import { noteByTitle } from './model';
 
-export type Route = { view: string; lessonId?: string; noteId?: string; tab?: string; id?: string };
+export type Route = { view: string; lessonId?: string; highlightId?: string; jumpNonce?: number; noteId?: string; tab?: string; id?: string };
 export type Confirm = { title: string; body?: string; action: string; danger?: boolean; onYes: () => void };
+export type ToastAction = { label: string; run: () => void };
 export type AppApi = {
   route: Route;
   go: (r: Route) => void;
   confirm: (c: Confirm) => void;
-  toast: (msg: string) => void;
+  toast: (msg: string, action?: ToastAction) => void;
   openPalette: () => void;
   openCapture: () => void;
   exportText: (filename: string, text: string, mime?: string) => void;
