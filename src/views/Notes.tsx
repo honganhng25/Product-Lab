@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeft, Bold, CheckSquare, Code, Copy, Download, Heading2, Inbox, Italic, Link2, List, Network, Plus, Quote, Search, Star, Trash2,
+  ArrowLeft, Copy, Download, Inbox, List, Network, Plus, Search, Star, Trash2,
 } from 'lucide-react';
 import { all, get, put, remove, Doc } from '../store';
-import { Markdown, useApp, useDebounced } from '../lib';
+import { useApp, useDebounced } from '../lib';
 import { NOTE_CATEGORIES, backlinks, createNote, linksIn, locate, noteByTitle, noteMarkdown, renameNote, settings, timeAgo, wordCount } from '../model';
+import { RichTextEditor, type RichTextEditorHandle } from '../components/RichTextEditor';
+import { markdownToEditorHtml } from '../richText';
 
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'note';
 
@@ -91,44 +93,40 @@ export function Notes() {
 function Editor({ note, onWiki, onBack }: { note: Doc; onWiki: (t: string) => void; onBack: () => void }) {
   const app = useApp();
   const [title, setTitle] = useState(note.title);
-  const [body, setBody] = useState(note.body);
+  const [body, setBody] = useState(note.body || '');
+  const [richHtml, setRichHtml] = useState(() => note.richHtml || markdownToEditorHtml(note.body || ''));
   const [tags, setTags] = useState((note.tags || []).join(', '));
-  const [mode, setMode] = useState<'write' | 'preview'>(note.body ? 'preview' : 'write');
-  const ta = useRef<HTMLTextAreaElement>(null);
-  const [saveBody] = useDebounced((b: string) => { const n = get('notes', note.id); if (n && n.body !== b) put('notes', { ...n, body: b, updatedAt: Date.now() }); }, 600);
-  const change = (b: string) => { setBody(b); saveBody(b); };
-  const update = (fields: Record<string, any>) => put('notes', { ...get('notes', note.id)!, ...fields, updatedAt: Date.now() });
+  const editorRef = useRef<RichTextEditorHandle>(null);
 
-  const wrap = (before: string, after = before, placeholder = 'text') => {
-    const el = ta.current; if (!el) return;
-    const { selectionStart: s, selectionEnd: e } = el;
-    const sel = body.slice(s, e) || placeholder;
-    change(body.slice(0, s) + before + sel + after + body.slice(e));
-    requestAnimationFrame(() => { el.focus(); el.setSelectionRange(s + before.length, s + before.length + sel.length); });
+  const [saveContent] = useDebounced((nextHtml: string, nextBody: string) => {
+    const n = get('notes', note.id);
+    if (n && (n.richHtml !== nextHtml || n.body !== nextBody)) {
+      put('notes', { ...n, richHtml: nextHtml, body: nextBody, updatedAt: Date.now() });
+    }
+  }, 500);
+
+  const handleRichChange = (nextHtml: string, nextBody: string) => {
+    setRichHtml(nextHtml);
+    setBody(nextBody);
+    saveContent(nextHtml, nextBody);
   };
-  const linePrefix = (prefix: string) => {
-    const el = ta.current; if (!el) return;
-    const s = body.lastIndexOf('\n', el.selectionStart - 1) + 1;
-    change(body.slice(0, s) + prefix + body.slice(s));
-    requestAnimationFrame(() => { el.focus(); el.setSelectionRange(el.selectionStart + prefix.length, el.selectionStart + prefix.length); });
-  };
+
+  const update = (fields: Record<string, any>) => put('notes', { ...get('notes', note.id)!, ...fields, updatedAt: Date.now() });
 
   const back = backlinks(note);
   const out = linksIn(body);
   const lesson = note.lessonId ? locate(note.lessonId) : undefined;
+  const initialHtml = useMemo(() => note.richHtml || markdownToEditorHtml(note.body || ''), [note.id]);
 
   return (
     <div className="note-editor">
-      <div className="note-main">
+      <div className="note-main rte-note-main">
         <div className="note-bar">
           <button className="icon-btn only-mobile" aria-label="Back to notes" onClick={onBack}><ArrowLeft size={17} /></button>
-          <div className="seg">
-            <button className={mode === 'write' ? 'on' : ''} onClick={() => setMode('write')}>Write</button>
-            <button className={mode === 'preview' ? 'on' : ''} onClick={() => setMode('preview')}>Read</button>
-          </div>
+          <span className="eyebrow">{note.inbox ? 'Inbox note' : note.category}</span>
           <span className="grow" />
           <button className={`icon-btn ${note.favorite ? 'on' : ''}`} aria-label={note.favorite ? 'Remove from favorites' : 'Add to favorites'} aria-pressed={!!note.favorite} onClick={() => update({ favorite: !note.favorite })}><Star size={16} /></button>
-          <button className="icon-btn" aria-label="Duplicate note" title="Duplicate" onClick={() => { const c = createNote({ ...note, id: undefined, title: `${title} (copy)`, body, demo: false, favorite: false }); app.go({ view: 'notes', noteId: c.id }); }}><Copy size={16} /></button>
+          <button className="icon-btn" aria-label="Duplicate note" title="Duplicate" onClick={() => { const c = createNote({ ...note, id: undefined, title: `${title} (copy)`, body, richHtml, demo: false, favorite: false }); app.go({ view: 'notes', noteId: c.id }); }}><Copy size={16} /></button>
           <button className="icon-btn" aria-label="Export note as Markdown" title="Export as Markdown" onClick={() => app.exportText(`${slug(title)}.md`, noteMarkdown({ ...note, title, body }), 'text/markdown')}><Download size={16} /></button>
           <button className="icon-btn" aria-label="Delete note" title="Delete" onClick={() => app.confirm({ title: `Delete “${title}”?`, body: back.length ? `${back.length} other note(s) link to it. Those links will become unresolved.` : 'This can’t be undone.', action: 'Delete note', danger: true, onYes: () => { remove('notes', note.id); onBack(); } })}><Trash2 size={16} /></button>
         </div>
@@ -144,32 +142,22 @@ function Editor({ note, onWiki, onBack }: { note: Doc; onWiki: (t: string) => vo
         )}
 
         <input
-          id="note-title" className="note-title serif" value={title} aria-label="Note title" placeholder="Title"
+          id="note-title" className="note-title serif" value={title} aria-label="Note title" placeholder="Untitled note"
           onChange={(e) => setTitle(e.target.value)}
           onBlur={() => { if (title.trim() && title.trim() !== note.title) renameNote(get('notes', note.id)!, title.trim()); else setTitle(note.title); }}
-          onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); ta.current?.focus(); (e.target as HTMLInputElement).blur(); setMode('write'); } }}
+          onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); (e.target as HTMLInputElement).blur(); editorRef.current?.focus(); } }}
         />
 
-        {mode === 'write' ? (
-          <>
-            <div className="toolbar" role="toolbar" aria-label="Formatting">
-              <button className="icon-btn" aria-label="Heading" onClick={() => linePrefix('## ')}><Heading2 size={15} /></button>
-              <button className="icon-btn" aria-label="Bold" onClick={() => wrap('**')}><Bold size={15} /></button>
-              <button className="icon-btn" aria-label="Italic" onClick={() => wrap('*')}><Italic size={15} /></button>
-              <button className="icon-btn" aria-label="Bulleted list" onClick={() => linePrefix('- ')}><List size={15} /></button>
-              <button className="icon-btn" aria-label="Checklist" onClick={() => linePrefix('- [ ] ')}><CheckSquare size={15} /></button>
-              <button className="icon-btn" aria-label="Quote" onClick={() => linePrefix('> ')}><Quote size={15} /></button>
-              <button className="icon-btn" aria-label="Code" onClick={() => wrap('`')}><Code size={15} /></button>
-              <button className="icon-btn" aria-label="Web link" onClick={() => wrap('[', '](https://)', 'link text')}><Link2 size={15} /></button>
-              <button className="btn sm ghost" onClick={() => wrap('[[', ']]', 'Note title')}>[[ ]] Link a note</button>
-            </div>
-            <textarea ref={ta} id="note-body" className="note-body mono" value={body} onChange={(e) => change(e.target.value)} placeholder="Write in Markdown. Tables, checklists, quotes and code blocks all work." />
-          </>
-        ) : (
-          <div className="note-preview" onDoubleClick={() => setMode('write')}>
-            {body.trim() ? <Markdown src={body} onWiki={onWiki} className="prose" /> : <p className="muted">Nothing written yet. Switch to Write.</p>}
-          </div>
-        )}
+        <div className="rte-scroll-area">
+          <RichTextEditor
+            ref={editorRef}
+            initialHtml={initialHtml}
+            onChange={handleRichChange}
+            onWiki={onWiki}
+            placeholder="Start writing, or use the formatting toolbar and keyboard shortcuts…"
+          />
+        </div>
+
         <div className="note-status muted small">
           <span className="num">{wordCount(body)} words</span>
           <span>Edited {timeAgo(note.updatedAt)}</span>

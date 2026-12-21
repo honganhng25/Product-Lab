@@ -205,7 +205,11 @@ export function renameNote(note: Doc, title: string) {
   if (!title.trim() || title === old) return;
   for (const other of backlinks(note)) {
     const re = new RegExp(`\\[\\[\\s*${old.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*\\]\\]`, 'gi');
-    put('notes', { ...other, body: other.body.replace(re, `[[${title}]]`) });
+    put('notes', {
+      ...other,
+      body: (other.body || '').replace(re, `[[${title}]]`),
+      ...(other.richHtml ? { richHtml: other.richHtml.replace(re, `[[${title}]]`) } : {}),
+    });
   }
   put('notes', { ...note, title, updatedAt: Date.now() });
 }

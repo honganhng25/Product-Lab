@@ -81,7 +81,13 @@ export function App() {
     const onHash = () => { const h = fromHash(location.hash.slice(1)); if (h) setRoute((r) => (r.view === h ? r : { view: h })); };
     window.addEventListener('hashchange', onHash);
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setPalette((p) => !p); }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        if (e.defaultPrevented) return;
+        const t = e.target;
+        if (t instanceof HTMLElement && t.closest('[data-rich-editor="true"]')) return;
+        e.preventDefault();
+        setPalette((p) => !p);
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => { window.removeEventListener('hashchange', onHash); window.removeEventListener('keydown', onKey); };
