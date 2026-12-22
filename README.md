@@ -19,7 +19,21 @@ The site is written to `dist`. Every push to `main` builds and deploys it to Git
 
 ## Where data is stored
 
-On GitHub Pages, everything you record is saved in your browser only. Use **Settings → Backup** to download a copy or move it to another device. The AI Mentor features need the Claude-hosted version and do not work here.
+With a Firebase config in `src/firebase-config.ts`, the site requires a Google sign-in and saves each person's data to their own private space in Firestore (`users/{uid}/...`), so it follows them across devices. Without a config, everything is saved in the browser only. Either way, **Settings → Backup** downloads a copy. The AI Mentor features need the Claude-hosted version and do not work here.
+
+### Turning on Google sign-in (one time, about 10 minutes)
+
+1. Go to <https://console.firebase.google.com>, create a project (Google Analytics is not needed).
+2. **Build → Authentication → Get started → Sign-in method → Google → Enable**, pick a support email, save.
+3. **Authentication → Settings → Authorized domains → Add domain**: `honganhng25.github.io` (and any custom domain you use). `localhost` is already there for development.
+4. **Build → Firestore Database → Create database**, production mode, pick a region near your users (for example `asia-southeast1`).
+5. **Firestore → Rules**: replace the contents with the text of `firestore.rules` from this repository and press **Publish**. These rules are what keep each account private.
+6. **Project settings (gear icon) → General → Your apps → Web (`</>`)**: register an app (no hosting needed) and copy the `firebaseConfig` values into `src/firebase-config.ts`.
+7. Commit and push to `main`. The site redeploys and now opens on a sign-in screen.
+
+Someone who used the site before sign-in was added is offered a "Move it into my account" button on first sign-in, in the same browser, so their existing data is not lost.
+
+Free-tier limits to know: Firestore's free plan allows 50,000 document reads and 20,000 writes a day. Opening the app reads every record once (roughly 170 for a fresh academy), so the free plan covers a few hundred app openings a day.
 
 ## Content
 

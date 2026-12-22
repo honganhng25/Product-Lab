@@ -1,6 +1,6 @@
 import { useRef } from 'react';
-import { Download, Eraser, FileText, Upload, Plus } from 'lucide-react';
-import { all, remove, snapshot, status, COLLS } from '../store';
+import { Download, Eraser, FileText, Upload, Plus, LogOut } from 'lucide-react';
+import { all, remove, snapshot, status, signOut, COLLS } from '../store';
 import { useApp } from '../lib';
 import { noteMarkdown, settings, setSetting, dayKey } from '../model';
 import { restoreFromFile, addSamples } from '../backup';
@@ -35,11 +35,23 @@ export function Settings() {
         </div>
       </section>
 
+      {status.mode === 'cloud' && status.user && (
+        <section className="card">
+          <h2 className="panel-title">Account</h2>
+          <p className="muted">Signed in with Google as <strong>{status.user.name || status.user.email}</strong>{status.user.name && status.user.email ? ` (${status.user.email})` : ''}. Everything you record is saved to this account and only you can read it.</p>
+          <div className="row wrap">
+            <button className="btn" onClick={() => signOut().catch(() => app.toast('Signing out didn\u2019t work. Try again.'))}><LogOut size={15} /> Sign out</button>
+          </div>
+        </section>
+      )}
+
       <section className="card">
         <h2 className="panel-title">Backup and export</h2>
         <p className="muted">
           {status.mode === 'db'
             ? 'Your data is saved to your Claude account and is readable only by you, the owner of this page.'
+            : status.mode === 'cloud'
+            ? 'Your data is saved to your Google account and is readable only by you. A backup file is still useful as your own copy.'
             : 'Your data is saved in this browser only. Back it up before clearing browser data or switching devices.'}
         </p>
         <div className="row wrap">
