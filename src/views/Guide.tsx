@@ -1,5 +1,5 @@
 import { ArrowRight } from 'lucide-react';
-import { useApp, Route } from '../lib';
+import { useApp, Route, hasClaude } from '../lib';
 import { resumeTarget } from '../model';
 
 type Step = { title: string; text: string; go?: [string, Route] };
@@ -24,7 +24,7 @@ const PARTS: { id: string; title: string; when: string; steps: Step[] }[] = [
       { title: '7. Do the Practice task', text: 'This is the step that builds skill. Write your answer in your notes or as an assignment. Do not skip it because you understood the reading.' },
       { title: '8. Answer Check yourself from memory', text: 'Close your notes and answer in writing. If you cannot answer one, go back to that section.' },
       { title: '9. Mark as complete', text: 'Only when you can explain the topic without looking. Opening or reading a lesson never completes it for you.' },
-      { title: '10. Ask the AI Mentor about anything unclear', text: 'Teacher explains again in a new way. Examiner tests you. It runs on your Claude account, and it can be wrong, so check important facts against the lesson sources.', go: ['Open AI Mentor', { view: 'mentor' }] },
+      ...(hasClaude ? [{ title: '10. Ask the AI Mentor about anything unclear', text: 'Teacher explains again in a new way. Examiner tests you. It runs on your Claude account, and it can be wrong, so check important facts against the lesson sources.', go: ['Open AI Mentor', { view: 'mentor' }] } as Step] : []),
     ],
   },
   {

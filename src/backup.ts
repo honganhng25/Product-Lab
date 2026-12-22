@@ -1,4 +1,4 @@
-import { COLLS, all, get, put, replaceAll } from './store';
+import { COLLS, all, get, put, replaceAll, isShared, loadStarter } from './store';
 import content from './content-version.json';
 import { addDays, dayKey, settings, setSetting } from './model';
 
@@ -31,7 +31,7 @@ export function prepStarter(data: any) {
 }
 const SAMPLE_COLLS = ['notes', 'assignments', 'cards', 'projects', 'teardowns', 'resources', 'plan'] as const;
 export async function addSamples() {
-  const starter = await (await fetch('./starter.json')).json();
+  const starter = await loadStarter();
   const data = prepStarter(starter.data);
   let n = 0;
   for (const coll of SAMPLE_COLLS) for (const d of Object.values<any>(data[coll] || {})) if (d.demo && !get(coll, d.id)) { put(coll, d); n++; }
@@ -45,11 +45,11 @@ const hash = (s: string) => { let h = 5381; for (let i = 0; i < s.length; i++) h
 // Fills lessons from the shipped curriculum. A lesson you edited or wrote yourself is never overwritten:
 // only its videos, sources and related course are attached.
 export async function updateContent() {
-  const starter = await (await fetch('./starter.json')).json();
+  const starter = await loadStarter();
   let filled = 0, kept = 0;
   for (const src of Object.values<any>(starter.data.lessons)) {
     const cur = get('lessons', src.id);
-    if (!cur || !src.content) continue;
+    if (!cur || !src.content || isShared('lessons', src.id)) continue;
     const untouched = !cur.edited && (!(cur.content || '').trim() || (cur.seedV && cur.seedV < src.seedV) || starter.legacy?.[src.id] === hash(cur.content));
     const meta = { videos: src.videos || [], sources: src.sources || [], related: src.related || [] };
     if (untouched) { put('lessons', { ...cur, ...meta, content: src.content, summary: src.summary, estMin: src.estMin, seedV: src.seedV }); filled++; }

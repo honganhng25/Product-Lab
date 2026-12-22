@@ -269,7 +269,7 @@ STAGES.forEach(([title, weeks, overview, objectives, deliverables, modules], si)
 
 // Researched lesson content: one file per lesson in scripts/content, plus videos.json (lesson id -> videos).
 import { readdirSync, readFileSync, existsSync } from 'node:fs';
-const CONTENT_VERSION = 2;
+const CONTENT_VERSION = 3;
 const hash = (s) => { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0; return h; };
 const dir = new URL('./content/', import.meta.url);
 const legacy = {};
@@ -309,7 +309,7 @@ const demo = [
   ['Problem Statements', 'Concept Notes', ['discovery', 'writing'],
     'One or two sentences that say who has the problem, in what situation, what it costs them, and how we know.\n\nTest: could a designer propose three different solutions from this sentence? If only one is possible, the statement already contains a solution.\n\nBuilt from [[Jobs-to-be-Done]] and evidence from [[User Interviews]].'],
   ['Output vs Outcome', 'Concept Notes', ['foundations'],
-    '**Output** is what shipped. **Outcome** is what changed for users or the business because of it.\n\nMy creative projects were judged on output (delivered on time). PM work is judged on outcome. See [[Product Discovery]].'],
+    '**Output** is what shipped. **Outcome** is what changed for users or the business because of it.\n\nMost projects I have worked on were judged on output (delivered on time). PM work is judged on outcome. See [[Product Discovery]].'],
   ['How much discovery is enough?', 'Questions & Uncertainties', ['discovery'],
     'I do not know yet how PMs decide to stop researching and start building. Ask a mentor, and look for it in the [[Product Discovery]] lessons.'],
 ];
