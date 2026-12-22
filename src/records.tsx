@@ -1,15 +1,19 @@
 // One list-and-editor screen reused by assignments, projects, teardowns, decisions,
 // journal entries, resources, flashcards and explain-backs. A screen is a Config.
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Plus, Search, Trash2 } from 'lucide-react';
+import { ArrowLeft, Check, Plus, Search, Trash2 } from 'lucide-react';
 import { all, get, patch, put, remove, uid, Coll, Doc } from './store';
 import { useApp } from './lib';
 import { COMPETENCIES, timeAgo } from './model';
+import { RichTextEditor, type RichTextEditorHandle } from './components/RichTextEditor';
+import { formatSaveStatus, toEditorHtml, type EditorVariant, type SaveStatus } from './richText';
 
 export type Field = {
   key: string; label: string;
   type: 'text' | 'area' | 'select' | 'date' | 'number' | 'tags' | 'url' | 'comps' | 'rating';
   options?: string[] | (() => string[]); rows?: number; hint?: string; placeholder?: string;
+  richMode?: EditorVariant; richKey?: string; initialHtml?: (d: Doc) => string;
+  editorRef?: React.RefObject<RichTextEditorHandle>;
 };
 export type Config = {
   coll: Coll; view: string; tab?: string; noun: string; heading: string; intro?: string;
@@ -20,7 +24,7 @@ export type Config = {
   filters?: { label: string; test: (d: Doc) => boolean }[];
   summary?: (d: Doc) => string;                // second line in the list
   badge?: (d: Doc) => string | null;
-  top?: (d: Doc) => any;                       // custom panel above the sections
+  top?: (d: Doc, helpers: { setFields: (fields: Record<string, any>, now?: boolean) => void }) => any;
   bottom?: (d: Doc) => any;                    // custom panel below the sections
   onCreate?: (d: Doc) => void;
   emptyHint?: string;
@@ -96,53 +100,121 @@ function Detail({ cfg, doc, onBack }: { cfg: Config; doc: Doc; onBack: () => voi
   const app = useApp();
   const tk = cfg.titleKey || 'title';
   const [draft, setDraft] = useState<Record<string, any>>({});
+  const [saveStatus, setSaveStatus] = useState<SaveStatus>('idle');
   const dirty = useRef<Record<string, any>>({});
   const timer = useRef<any>(null);
   const flush = () => {
     clearTimeout(timer.current);
-    if (Object.keys(dirty.current).length && get(cfg.coll, doc.id)) { patch(cfg.coll, doc.id, { ...dirty.current, updatedAt: Date.now() }); dirty.current = {}; setDraft({}); }
+    if (Object.keys(dirty.current).length && get(cfg.coll, doc.id)) {
+      patch(cfg.coll, doc.id, { ...dirty.current, updatedAt: Date.now() });
+      dirty.current = {};
+      setDraft({});
+      setSaveStatus('saved');
+    }
   };
-  const set = (key: string, value: any, now = false) => {
-    dirty.current[key] = value;
-    setDraft((d) => ({ ...d, [key]: value }));
+  const setFields = (fields: Record<string, any>, now = false) => {
+    Object.assign(dirty.current, fields);
+    setDraft((d) => ({ ...d, ...fields }));
+    setSaveStatus('saving');
     clearTimeout(timer.current);
-    if (now) flush(); else timer.current = setTimeout(flush, 600);
+    if (now) flush(); else timer.current = setTimeout(flush, 550);
   };
+  const set = (key: string, value: any, now = false) => setFields({ [key]: value }, now);
   const flushRef = useRef(flush); flushRef.current = flush;
   useEffect(() => () => flushRef.current(), []);
   const val = (k: string) => (k in draft ? draft[k] : doc[k]);
   const merged = { ...doc, ...draft };
   const sections = typeof cfg.sections === 'function' ? cfg.sections(merged) : cfg.sections;
+  const saveLabel = formatSaveStatus(saveStatus);
 
   return (
-    <div className="note-editor rec" onBlur={() => flush()}>
+    <div className="note-editor rec" onBlur={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) flush(); }}>
       <div className="note-main rec-main">
         <div className="note-bar">
           <button className="icon-btn only-mobile" aria-label="Back to list" onClick={onBack}><ArrowLeft size={17} /></button>
           <span className="eyebrow">{cfg.noun}</span>
           <span className="grow" />
+          {saveLabel && (
+            <span className={`rte-save-status is-${saveStatus}`} aria-live="polite" data-testid="record-save-status">
+              {saveStatus === 'saved' && <Check size={12} aria-hidden="true" />}
+              <span>{saveLabel}</span>
+            </span>
+          )}
           <button className="icon-btn" aria-label={`Delete ${cfg.noun}`} title="Delete" onClick={() => app.confirm({ title: `Delete “${val(tk)}”?`, body: 'This can’t be undone.', action: `Delete ${cfg.noun}`, danger: true, onYes: () => { dirty.current = {}; remove(cfg.coll, doc.id); onBack(); } })}><Trash2 size={16} /></button>
         </div>
         <input id={`${cfg.coll}-title`} className="note-title serif" aria-label={cfg.titleLabel || 'Title'} placeholder={cfg.titleLabel || 'Title'} value={val(tk) || ''} onChange={(e) => set(tk, e.target.value)} />
         <div className="rec-scroll">
-          {cfg.top?.(merged)}
-          {sections.map((f) => <FieldView key={f.key} f={f} value={val(f.key)} set={set} id={`${cfg.coll}-${f.key}`} />)}
+          {cfg.top?.(merged, { setFields })}
+          {sections.map((f) => (
+            <FieldView
+              key={`${doc.id}-${f.key}`}
+              f={f}
+              doc={merged}
+              value={val(f.key)}
+              set={set}
+              setFields={setFields}
+              id={`${cfg.coll}-${f.key}`}
+            />
+          ))}
           {cfg.bottom?.(merged)}
         </div>
       </div>
       <aside className="note-side" aria-label="Details">
-        {cfg.meta.map((f) => <FieldView key={f.key} f={f} value={val(f.key)} set={set} id={`${cfg.coll}-${f.key}`} />)}
-        <p className="muted small">Saved automatically. Created {new Date(doc.createdAt || Date.now()).toLocaleDateString()}.</p>
+        {cfg.meta.map((f) => <FieldView key={f.key} f={f} doc={merged} value={val(f.key)} set={set} setFields={setFields} id={`${cfg.coll}-${f.key}`} />)}
+        <p className="muted small">
+          {saveLabel ? `${saveLabel} · ` : 'Saved automatically · '}
+          Created {new Date(doc.createdAt || Date.now()).toLocaleDateString()}.
+        </p>
       </aside>
     </div>
   );
 }
 
-export function FieldView({ f, value, set, id }: { f: Field; value: any; set: (k: string, v: any, now?: boolean) => void; id: string }) {
+export function FieldView({
+  f,
+  doc,
+  value,
+  set,
+  setFields,
+  id,
+}: {
+  f: Field;
+  doc?: Doc;
+  value: any;
+  set: (k: string, v: any, now?: boolean) => void;
+  setFields?: (fields: Record<string, any>, now?: boolean) => void;
+  id: string;
+}) {
   const opts = typeof f.options === 'function' ? f.options() : f.options || [];
+  const richKey = f.richKey || `${f.key}Html`;
+  const initialAreaHtml = useMemo(() => {
+    if (f.type !== 'area') return '';
+    if (f.initialHtml && doc) return f.initialHtml(doc);
+    return toEditorHtml(doc?.[richKey], typeof value === 'string' ? value : '');
+  }, [f.key, doc?.id]);
+
   let control: any;
-  if (f.type === 'area') control = <textarea id={id} className="input auto" rows={f.rows || 3} placeholder={f.placeholder} value={value || ''} onChange={(e) => set(f.key, e.target.value)} />;
-  else if (f.type === 'select') control = (
+  if (f.type === 'area') {
+    const mode: EditorVariant = f.richMode || 'compact';
+    const minH = mode === 'full' ? 260 : Math.max(72, (f.rows || 3) * 26);
+    control = (
+      <RichTextEditor
+        ref={f.editorRef}
+        id={id}
+        variant={mode}
+        toolbarDock={mode === 'full' ? 'top' : 'bottom'}
+        bordered={mode === 'full'}
+        ariaLabel={f.label}
+        initialHtml={initialAreaHtml}
+        minHeight={minH}
+        placeholder={f.placeholder || (mode === 'full' ? 'Start writing, or use the formatting toolbar and keyboard shortcuts…' : 'Write here…')}
+        onChange={(nextHtml, nextPlain) => {
+          if (setFields) setFields({ [f.key]: nextPlain, [richKey]: nextHtml });
+          else set(f.key, nextPlain);
+        }}
+      />
+    );
+  } else if (f.type === 'select') control = (
     <select id={id} className="input select" value={value ?? ''} onChange={(e) => set(f.key, e.target.value, true)}>
       {!opts.includes(value ?? '') && <option value={value ?? ''}>{value || 'Choose…'}</option>}
       {opts.map((o) => <option key={o}>{o}</option>)}
@@ -169,7 +241,7 @@ export function FieldView({ f, value, set, id }: { f: Field; value: any; set: (k
   const linkable = f.type === 'url' && /^https?:\/\//i.test(value || '');
   return (
     <div className="field">
-      <label htmlFor={id}>{f.label}</label>
+      {f.label && <label htmlFor={id}>{f.label}</label>}
       {control}
       {linkable && <a className="link small" href={value} target="_blank" rel="noopener noreferrer">Open link</a>}
       {f.hint && <span className="hint">{f.hint}</span>}

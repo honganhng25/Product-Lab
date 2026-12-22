@@ -4,6 +4,8 @@ import { all, get, put } from '../store';
 import { Markdown, aiMessage, useApp, useSample } from '../lib';
 import { resumeTarget, settings } from '../model';
 import { competencies, gaps, LEVELS } from '../insight';
+import { RichTextEditor, type RichTextEditorHandle } from '../components/RichTextEditor';
+import { RichContent } from '../components/RichContent';
 
 const MODES: Record<string, { label: string; blurb: string; rule: string; starter: string }> = {
   teacher: { label: 'Teacher', blurb: 'Explains a concept step by step.', starter: 'Teach me my current lesson, one step at a time.',
@@ -40,24 +42,29 @@ export function Mentor() {
   const [mode, setMode] = useState(MODES[app.route.tab || ''] ? app.route.tab! : 'teacher');
   const [share, setShare] = useState(true);
   const [input, setInput] = useState('');
+  const [inputHtml, setInputHtml] = useState('');
   const [live, setLive] = useState<string | null>(null);
   const [err, setErr] = useState('');
   const ctl = useRef<AbortController | null>(null);
   const end = useRef<HTMLDivElement>(null);
-  const turns: { role: 'user' | 'assistant'; content: string }[] = get('chats', mode)?.turns || [];
+  const composerRef = useRef<RichTextEditorHandle>(null);
+  const turns: { role: 'user' | 'assistant'; content: string; contentHtml?: string }[] = get('chats', mode)?.turns || [];
   useEffect(() => { end.current?.scrollIntoView({ block: 'end' }); }, [turns.length, live, mode]);
   useEffect(() => () => ctl.current?.abort(), []);
 
-  const send = async (text: string) => {
+  const send = async (text: string, html?: string) => {
     const t = text.trim();
     if (!t || live !== null || !sample) return;
-    const next = [...turns, { role: 'user' as const, content: t }].slice(-40);
+    const next = [...turns, { role: 'user' as const, content: t, contentHtml: html }].slice(-40);
     put('chats', { id: mode, turns: next });
-    setInput(''); setErr(''); setLive('');
+    setInput('');
+    setInputHtml('');
+    composerRef.current?.setHtml('', true);
+    setErr(''); setLive('');
     ctl.current = new AbortController();
     const rules = `${BASE}\n\n${MODES[mode].rule}${share ? `\n\n--- DATA FROM THE LEARNER'S APP ---\n${contextBlock()}` : ''}`;
     try {
-      const { text: answer } = await sample([{ role: 'user', content: rules }, ...next.slice(-16)], { cache: false, signal: ctl.current.signal, onText: ({ text }: any) => setLive(text) });
+      const { text: answer } = await sample([{ role: 'user', content: rules }, ...next.slice(-16).map(({ role, content }) => ({ role, content }))], { cache: false, signal: ctl.current.signal, onText: ({ text }: any) => setLive(text) });
       put('chats', { id: mode, turns: [...next, { role: 'assistant', content: answer }].slice(-40) });
     } catch (e: any) {
       if (e?.text) put('chats', { id: mode, turns: [...next, { role: 'assistant', content: e.text + '\n\n_(interrupted)_' }].slice(-40) });
@@ -80,7 +87,12 @@ export function Mentor() {
             <p className="muted small">{MODES[mode].blurb} Answers come from Claude on your account and count toward your usage. The first message asks for your permission. The last 40 messages of each mode are saved.</p>
             {!turns.length && <button className="chip" onClick={() => send(MODES[mode].starter)} disabled={!sample}>{MODES[mode].starter}</button>}
             {turns.map((t, i) => (
-              <div key={i} className={`msg ${t.role}`}><span className="eyebrow">{t.role === 'user' ? 'You' : MODES[mode].label}</span>{t.role === 'user' ? <p className="pre">{t.content}</p> : <Markdown src={t.content} className="prose sm" />}</div>
+              <div key={i} className={`msg ${t.role}`}>
+                <span className="eyebrow">{t.role === 'user' ? 'You' : MODES[mode].label}</span>
+                {t.role === 'user'
+                  ? <RichContent html={t.contentHtml} fallback={t.content} className="prose sm" />
+                  : <Markdown src={t.content} className="prose sm" />}
+              </div>
             ))}
             {live !== null && <div className="msg assistant"><span className="eyebrow">{MODES[mode].label}</span>{live ? <Markdown src={live} className="prose sm" /> : <p className="muted">Thinking…</p>}</div>}
             {err && <p className="err small" role="alert">{err}</p>}
@@ -90,12 +102,26 @@ export function Mentor() {
       </div>
       {sample !== null && (
         <footer className="mentor-foot">
-          <textarea id="mentor-input" className="input" rows={2} value={input} placeholder={sample === undefined ? 'Connecting to Claude…' : `Message the ${MODES[mode].label.toLowerCase()}. Ctrl/⌘ + Enter sends.`} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') send(input); }} />
+          <RichTextEditor
+            ref={composerRef}
+            id="mentor-input"
+            variant="compact"
+            toolbarDock="bottom"
+            ariaLabel={`Message the ${MODES[mode].label.toLowerCase()}`}
+            minHeight="68px"
+            initialHtml=""
+            placeholder={sample === undefined ? 'Connecting to Claude…' : `Message the ${MODES[mode].label.toLowerCase()}. Ctrl/⌘ + Enter sends.`}
+            onChange={(nextHtml, nextText) => {
+              setInputHtml(nextHtml);
+              setInput(nextText);
+            }}
+            onSubmitShortcut={() => send(input, inputHtml)}
+          />
           <div className="row wrap between">
             <label className="check small"><input id="mentor-share" type="checkbox" checked={share} onChange={(e) => setShare(e.target.checked)} /> Share my current lesson, recent notes, competency levels and recorded gaps</label>
             <div className="row">
               {turns.length > 0 && <button className="btn sm ghost" onClick={() => app.confirm({ title: `Clear the ${MODES[mode].label} conversation?`, action: 'Clear', danger: true, onYes: () => put('chats', { id: mode, turns: [] }) })}><Trash2 size={14} /> Clear</button>}
-              {live !== null ? <button className="btn" onClick={() => ctl.current?.abort()}><Square size={13} /> Stop</button> : <button className="btn primary" disabled={!input.trim() || !sample} onClick={() => send(input)}><Send size={14} /> Send</button>}
+              {live !== null ? <button className="btn" onClick={() => ctl.current?.abort()}><Square size={13} /> Stop</button> : <button className="btn primary" disabled={!input.trim() || !sample} onClick={() => send(input, inputHtml)}><Send size={14} /> Send</button>}
             </div>
           </div>
         </footer>

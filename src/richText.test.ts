@@ -16,6 +16,14 @@ import {
   htmlToPlainText,
   isHtmlEmpty,
   computeOverflowTier,
+  computeCompactOverflow,
+  formatSaveStatus,
+  hasRichMarkup,
+  toEditorHtml,
+  htmlToDisplaySnippet,
+  quoteToHtml,
+  buildJournalTemplateHtml,
+  legacyJournalToHtml,
 } from './richText';
 
 test('detectIsMac distinguishes macOS/iOS from Windows/Linux', () => {
@@ -129,3 +137,47 @@ test('computeOverflowTier selects full, compact, or minimal layout by toolbar wi
   assert.equal(computeOverflowTier(480), 'compact');
   assert.equal(computeOverflowTier(360), 'minimal');
 });
+
+test('computeCompactOverflow adapts compact mode for narrow sidebars and mobile', () => {
+  assert.equal(computeCompactOverflow(320), 'compact-full');
+  assert.equal(computeCompactOverflow(220), 'compact-tight');
+});
+
+test('formatSaveStatus returns crisp labels for auto-save states', () => {
+  assert.equal(formatSaveStatus('idle'), '');
+  assert.equal(formatSaveStatus('saving'), 'Saving…');
+  assert.equal(formatSaveStatus('saved'), 'Saved');
+});
+
+test('hasRichMarkup, toEditorHtml, htmlToDisplaySnippet, and quoteToHtml handle rich & legacy text safely', () => {
+  assert.equal(hasRichMarkup('<p><strong>Bold</strong> idea</p>'), true);
+  assert.equal(hasRichMarkup('Plain markdown **bold**'), false);
+
+  const html = toEditorHtml(undefined, 'Use **RICE** wisely');
+  assert.ok(html.includes('<strong>RICE</strong>'));
+
+  const snippet = htmlToDisplaySnippet('<p>Focus on <b>value risk</b> first.</p>', 40);
+  assert.equal(snippet, 'Focus on value risk first.');
+
+  const quote = quoteToHtml('Line 1 <script>\nLine 2');
+  assert.ok(quote.includes('<blockquote><p>Line 1 &lt;script&gt;<br>Line 2</p></blockquote>'));
+});
+
+test('buildJournalTemplateHtml and legacyJournalToHtml scaffold and migrate Learning Journal entries', () => {
+  const daily = buildJournalTemplateHtml('Daily');
+  assert.ok(daily.includes('<h2>What did I learn today?</h2>'));
+  assert.ok(daily.includes('<h2>How could I apply this knowledge?</h2>'));
+
+  const weekly = buildJournalTemplateHtml('Weekly');
+  assert.ok(weekly.includes('<h2>Biggest learning achievement</h2>'));
+
+  const migrated = legacyJournalToHtml({
+    type: 'Daily',
+    learned: 'Users care about **speed**.',
+    apply: 'Run 5 usability tests.',
+  });
+  assert.ok(migrated.includes('<h2>What did I learn today?</h2>'));
+  assert.ok(migrated.includes('<strong>speed</strong>'));
+  assert.ok(migrated.includes('<h2>How could I apply this knowledge?</h2>'));
+});
+

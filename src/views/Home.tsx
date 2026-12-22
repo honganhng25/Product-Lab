@@ -6,6 +6,9 @@ import { gaps } from '../insight';
 import { planFor } from './Planner';
 import { addSamples, contentPending, updateContent, CONTENT } from '../backup';
 import { Bar, useApp } from '../lib';
+import { RichTextEditor } from '../components/RichTextEditor';
+import { RichContent } from '../components/RichContent';
+import { toEditorHtml } from '../richText';
 import {
   completedOn, currentCourse, dayKey, flatLessons, fmtMin, isDone, lastDays, logActivity, pct, recentActivity,
   resumeTarget, secondsOn, settings, setSetting, stageLessons, streak, timeAgo, MIN_ACTIVE_SEC,
@@ -240,11 +243,12 @@ function DailyQuestion() {
   const today = dayKey();
   const saved = get('wins', today);
   const [text, setText] = useState(saved?.text || '');
+  const [html, setHtml] = useState(() => toEditorHtml(saved?.textHtml, saved?.text));
   const [editing, setEditing] = useState(!saved);
   const history = all('wins').filter((w) => w.id !== today && w.text).sort((a, b) => (a.id < b.id ? 1 : -1));
   const save = () => {
     if (!text.trim()) return;
-    put('wins', { id: today, text: text.trim(), ts: Date.now() });
+    put('wins', { id: today, text: text.trim(), textHtml: html, ts: Date.now() });
     if (!saved) logActivity('win_logged', 'Daily question');
     setEditing(false);
     app.toast('Saved to your record');
@@ -254,16 +258,41 @@ function DailyQuestion() {
       <p className="question-text serif">What can you do today that you couldn’t do when you started learning?</p>
       {editing ? (
         <div className="question-form">
-          <textarea id="daily-answer" className="input" rows={2} value={text} placeholder="One concrete thing. “I can tell an output from an outcome.”" onChange={(e) => setText(e.target.value)} />
+          <div className="grow">
+            <RichTextEditor
+              id="daily-answer"
+              variant="compact"
+              toolbarDock="bottom"
+              ariaLabel="Daily question answer"
+              minHeight="64px"
+              initialHtml={html}
+              placeholder="One concrete thing. “I can tell an output from an outcome.”"
+              onChange={(nextHtml, nextText) => {
+                setHtml(nextHtml);
+                setText(nextText);
+              }}
+              onSubmitShortcut={save}
+            />
+          </div>
           <button className="btn primary" disabled={!text.trim()} onClick={save}>Save answer</button>
         </div>
       ) : (
-        <p className="question-answer">{saved?.text} <button className="link" onClick={() => setEditing(true)}>Edit</button></p>
+        <div className="question-answer">
+          <div className="grow"><RichContent html={saved?.textHtml} fallback={saved?.text} className="prose sm" /></div>
+          <button className="link" onClick={() => { setHtml(toEditorHtml(saved?.textHtml, saved?.text)); setText(saved?.text || ''); setEditing(true); }}>Edit</button>
+        </div>
       )}
       {history.length > 0 && (
         <details className="question-history">
           <summary>{history.length} earlier answer{history.length === 1 ? '' : 's'}</summary>
-          <ul>{history.slice(0, 30).map((w) => <li key={w.id}><span className="muted small num">{w.id}</span> {w.text}</li>)}</ul>
+          <ul>
+            {history.slice(0, 30).map((w) => (
+              <li key={w.id}>
+                <span className="muted small num">{w.id}</span>
+                <RichContent html={w.textHtml} fallback={w.text} className="prose sm" />
+              </li>
+            ))}
+          </ul>
         </details>
       )}
     </section>

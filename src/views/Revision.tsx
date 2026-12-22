@@ -6,6 +6,8 @@ import { Records, Config, Tabs } from '../records';
 import { currentCourse, flatLessons, isDone, locate } from '../model';
 import { RATINGS, addCard, dueCards, hardest, interval, isNew, overdueCards, preview, rate, retention } from '../srs';
 import { explainScore } from '../insight';
+import { RichContent } from '../components/RichContent';
+import { htmlToDisplaySnippet } from '../richText';
 
 const TABS: [string, string][] = [['review', 'Review'], ['cards', 'Flashcards'], ['explain', 'Explain it back']];
 
@@ -63,7 +65,7 @@ function Review({ tabs }: { tabs: any }) {
         <div className={`flash ${shown ? 'back' : ''}`} onClick={() => !shown && setShown(true)} role="button" tabIndex={0} aria-label={shown ? 'Answer' : 'Question. Press space to show the answer'}>
           <p className="eyebrow">{shown ? 'Answer' : 'Question'}{lesson ? ` · ${lesson.lesson.title}` : ''}</p>
           <Markdown src={card.front} className="prose flash-front" />
-          {shown && <><hr /><Markdown src={card.back || '_No answer written._'} className="prose" /></>}
+          {shown && <><hr /><RichContent html={card.backHtml} fallbackText={card.back || '_No answer written._'} className="prose" /></>}
         </div>
         {shown ? (
           <div className="rate-row">
@@ -118,12 +120,12 @@ export const Tile = ({ label, value, hint }: { label: string; value: any; hint?:
 const cardCfg: Config = {
   coll: 'cards', view: 'revision', tab: 'cards', noun: 'flashcard', heading: 'Flashcards', titleKey: 'front', titleLabel: 'Question or concept',
   intro: 'Write questions that make you apply an idea, not recite it. “When would RICE mislead you?” beats “What does RICE stand for?”',
-  sections: [{ key: 'back', label: 'Answer or explanation (Markdown)', type: 'area', rows: 5 }],
+  sections: [{ key: 'back', label: 'Answer or explanation', type: 'area', rows: 5, richMode: 'compact', placeholder: 'Put the answer in your own words.' }],
   meta: [{ key: 'tags', label: 'Tags', type: 'tags' }],
   defaults: () => ({ back: '', tags: [] }),
   filters: [{ label: 'All', test: () => true }, { label: 'Due', test: (c) => !c.fsrs || c.fsrs.due <= Date.now() }, { label: 'New', test: isNew }],
   badge: (c) => (isNew(c) ? 'New' : c.fsrs.due <= Date.now() ? 'Due' : `in ${interval(c.fsrs.due - Date.now())}`),
-  summary: (c) => (c.back || '').slice(0, 100),
+  summary: (c) => htmlToDisplaySnippet(c.back || '', 100),
   bottom: (c) => <CardState c={c} />,
 };
 function CardState({ c }: { c: Doc }) {
@@ -194,7 +196,7 @@ const explainCfg: Config = {
   coll: 'explains', view: 'revision', tab: 'explain', noun: 'explanation', heading: 'Explain it back', titleLabel: 'Concept to explain',
   intro: 'Pick a concept and explain it in your own words, as if to a teammate who has never heard of it. Then rate it honestly, or ask Claude to assess it. If you can’t explain it, you don’t know it yet.',
   sections: [
-    { key: 'text', label: 'Your explanation, without looking at your notes', type: 'area', rows: 8, placeholder: 'What is it? Why does it exist? When would a PM use it, and when would it mislead them? Give one real example.' },
+    { key: 'text', label: 'Your explanation, without looking at your notes', type: 'area', richMode: 'full', placeholder: 'What is it? Why does it exist? When would a PM use it, and when would it mislead them? Give one real example.' },
   ],
   meta: [
     { key: 'accuracy', label: 'Conceptual accuracy', type: 'rating' },
@@ -205,7 +207,7 @@ const explainCfg: Config = {
   ],
   defaults: () => ({ text: '', competencies: [] }),
   badge: (e) => (explainScore(e) !== null ? `${explainScore(e)}/100` : 'Not rated'),
-  summary: (e) => (e.text || '').slice(0, 100),
+  summary: (e) => htmlToDisplaySnippet(e.text || '', 100),
   top: (e) => <PickConcept e={e} />,
   bottom: (e) => <Assess e={e} />,
 };

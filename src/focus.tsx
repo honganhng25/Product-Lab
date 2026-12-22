@@ -4,6 +4,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import { Pause, Play, Square, Timer } from 'lucide-react';
 import { Modal, useApp } from './lib';
 import { addDaySeconds, focusFlag, logActivity } from './model';
+import { RichTextEditor } from './components/RichTextEditor';
 
 type F = { state: 'idle' | 'running' | 'paused' | 'done'; planned: number; elapsed: number; resumedAt: number; label: string };
 const KEY = 'productlab.focus';
@@ -34,11 +35,12 @@ export function FocusButton() {
   const [label, setLabel] = useState('');
   const [logMin, setLogMin] = useState(0);
   const [note, setNote] = useState('');
+  const [noteHtml, setNoteHtml] = useState('');
   const left = Math.max(0, st.planned - elapsedNow());
-  useEffect(() => { if (st.state === 'done') { setLogMin(Math.round(st.elapsed / 60)); setNote(''); } }, [st.state]);
+  useEffect(() => { if (st.state === 'done') { setLogMin(Math.round(st.elapsed / 60)); setNote(''); setNoteHtml(''); } }, [st.state]);
   const log = () => {
     const secs = Math.max(0, Math.min(Math.round(st.elapsed), Math.round(logMin * 60)));
-    if (secs > 0) { addDaySeconds(secs, { label: st.label || 'Focus session', note }); logActivity('focus_session', `${Math.round(secs / 60)} min · ${st.label || 'untitled'}`); }
+    if (secs > 0) { addDaySeconds(secs, { label: st.label || 'Focus session', note, noteHtml }); logActivity('focus_session', `${Math.round(secs / 60)} min · ${st.label || 'untitled'}`); }
     focus.reset();
     app.toast(secs ? `Logged ${Math.round(secs / 60)} min. Take a short break before the next one.` : 'Session discarded');
   };
@@ -69,7 +71,22 @@ export function FocusButton() {
         <Modal title="Session finished" onClose={() => { /* must choose */ }}>
           <p>{st.label ? <><b>{st.label}</b> · </> : null}{mmss(Math.round(st.elapsed))} on the clock.</p>
           <div className="field"><label htmlFor="focus-log">Minutes of real focus to log (at most {Math.round(st.elapsed / 60)})</label><input id="focus-log" className="input short" type="number" min={0} max={Math.round(st.elapsed / 60)} value={logMin} onChange={(e) => setLogMin(Math.max(0, Math.min(Math.round(st.elapsed / 60), Number(e.target.value) || 0)))} /></div>
-          <div className="field"><label htmlFor="focus-note">Session note (optional)</label><textarea id="focus-note" className="input" rows={2} value={note} onChange={(e) => setNote(e.target.value)} placeholder="What did you get done?" /></div>
+          <div className="field">
+            <label htmlFor="focus-note">Session note (optional)</label>
+            <RichTextEditor
+              id="focus-note"
+              variant="compact"
+              toolbarDock="bottom"
+              ariaLabel="Session note"
+              minHeight="68px"
+              initialHtml=""
+              placeholder="What did you get done?"
+              onChange={(nextHtml, nextText) => {
+                setNoteHtml(nextHtml);
+                setNote(nextText);
+              }}
+            />
+          </div>
           <div className="modal-actions"><button className="btn" onClick={() => { focus.reset(); }}>Discard</button><button className="btn primary" onClick={log}>Log session</button></div>
         </Modal>
       )}

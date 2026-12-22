@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowLeft, Copy, Download, Inbox, List, Network, Plus, Search, Star, Trash2,
+  ArrowLeft, Check, Copy, Download, Inbox, List, Network, Plus, Search, Star, Trash2,
 } from 'lucide-react';
 import { all, get, put, remove, Doc } from '../store';
 import { useApp, useDebounced } from '../lib';
 import { NOTE_CATEGORIES, backlinks, createNote, linksIn, locate, noteByTitle, noteMarkdown, renameNote, settings, timeAgo, wordCount } from '../model';
 import { RichTextEditor, type RichTextEditorHandle } from '../components/RichTextEditor';
-import { markdownToEditorHtml } from '../richText';
+import { formatSaveStatus, markdownToEditorHtml, type SaveStatus } from '../richText';
 
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60) || 'note';
 
@@ -96,6 +96,7 @@ function Editor({ note, onWiki, onBack }: { note: Doc; onWiki: (t: string) => vo
   const [body, setBody] = useState(note.body || '');
   const [richHtml, setRichHtml] = useState(() => note.richHtml || markdownToEditorHtml(note.body || ''));
   const [tags, setTags] = useState((note.tags || []).join(', '));
+  const [saveStatus, setSaveStatus] = useState<SaveStatus>('saved');
   const editorRef = useRef<RichTextEditorHandle>(null);
 
   const [saveContent] = useDebounced((nextHtml: string, nextBody: string) => {
@@ -103,11 +104,13 @@ function Editor({ note, onWiki, onBack }: { note: Doc; onWiki: (t: string) => vo
     if (n && (n.richHtml !== nextHtml || n.body !== nextBody)) {
       put('notes', { ...n, richHtml: nextHtml, body: nextBody, updatedAt: Date.now() });
     }
+    setSaveStatus('saved');
   }, 500);
 
   const handleRichChange = (nextHtml: string, nextBody: string) => {
     setRichHtml(nextHtml);
     setBody(nextBody);
+    setSaveStatus('saving');
     saveContent(nextHtml, nextBody);
   };
 
@@ -162,6 +165,10 @@ function Editor({ note, onWiki, onBack }: { note: Doc; onWiki: (t: string) => vo
           <span className="num">{wordCount(body)} words</span>
           <span>Edited {timeAgo(note.updatedAt)}</span>
           <span>Created {new Date(note.createdAt).toLocaleDateString()}</span>
+          <span className={`rte-save-status is-${saveStatus}`} aria-live="polite" data-testid="rte-save-status">
+            {saveStatus === 'saved' && <Check size={12} aria-hidden="true" />}
+            <span>{formatSaveStatus(saveStatus)}</span>
+          </span>
         </div>
       </div>
 

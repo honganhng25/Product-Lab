@@ -1,9 +1,12 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Send, Sparkles } from 'lucide-react';
 import { get, patch, Doc } from '../store';
-import { Markdown, aiMessage, useApp, useSample } from '../lib';
+import { aiMessage, useApp, useDebounced, useSample } from '../lib';
 import { Records, Config } from '../records';
 import { RUBRIC, currentCourse, dayKey, logActivity, scoreOf, stagesOf } from '../model';
+import { RichTextEditor, type RichTextEditorHandle } from '../components/RichTextEditor';
+import { RichContent } from '../components/RichContent';
+import { toEditorHtml, type SaveStatus } from '../richText';
 
 export const STATUSES = ['Not Started', 'In Progress', 'Submitted', 'Under Review', 'Revision Required', 'Completed'];
 export const TYPES = ['Exercise', 'Case study', 'User research', 'Strategy document', 'PRD', 'Prototype', 'Analytics exercise', 'Product teardown'];
@@ -26,7 +29,7 @@ const cfg: Config = {
     { key: 'stage', label: 'Related stage', type: 'select', options: stageNames },
     { key: 'competencies', label: 'Competencies this demonstrates', type: 'comps', hint: 'A completed assignment becomes evidence for these.' },
   ],
-  defaults: () => ({ status: 'Not Started', type: 'Exercise', priority: 'Medium', estMin: 60, competencies: [], submissions: [], draft: '' }),
+  defaults: () => ({ status: 'Not Started', type: 'Exercise', priority: 'Medium', estMin: 60, competencies: [], submissions: [], draft: '', draftHtml: '' }),
   filters: [
     { label: 'Open', test: (d) => d.status !== 'Completed' },
     { label: 'Needs revision', test: (d) => d.status === 'Revision Required' },
@@ -43,29 +46,97 @@ function Work({ a }: { a: Doc }) {
   const app = useApp();
   const subs: any[] = a.submissions || [];
   const [draft, setDraft] = useState(a.draft || '');
+  const [draftHtml, setDraftHtml] = useState(() => toEditorHtml(a.draftHtml, a.draft));
   const [links, setLinks] = useState(a.draftLinks || '');
   const [cmp, setCmp] = useState<[number, number] | null>(null);
+  const [saveStatus, setSaveStatus] = useState<SaveStatus>(a.draft ? 'saved' : 'idle');
+  const draftRef = useRef<RichTextEditorHandle>(null);
+
   const live = () => get('assignments', a.id)!;
+
+  const [saveDraftDebounced] = useDebounced((nextText: string, nextHtml: string, nextLinks: string) => {
+    const cur = live();
+    if (cur.draft !== nextText || cur.draftHtml !== nextHtml || cur.draftLinks !== nextLinks) {
+      patch('assignments', a.id, {
+        draft: nextText,
+        draftHtml: nextHtml,
+        draftLinks: nextLinks,
+        ...(cur.status === 'Not Started' && nextText.trim() ? { status: 'In Progress' } : {}),
+      });
+    }
+    setSaveStatus('saved');
+  }, 550);
+
+  const handleDraftChange = (nextHtml: string, nextText: string) => {
+    setDraft(nextText);
+    setDraftHtml(nextHtml);
+    setSaveStatus('saving');
+    saveDraftDebounced(nextText, nextHtml, links);
+  };
+
+  const saveLinks = () => {
+    const cur = live();
+    if (cur.draftLinks !== links) {
+      patch('assignments', a.id, { draftLinks: links });
+    }
+  };
+
   const submit = () => {
     if (!draft.trim() && !links.trim()) return;
     const cur = live();
-    patch('assignments', a.id, { submissions: [...(cur.submissions || []), { ts: Date.now(), content: draft, links }], status: 'Submitted', draft: '', draftLinks: '', updatedAt: Date.now() });
+    patch('assignments', a.id, {
+      submissions: [...(cur.submissions || []), { ts: Date.now(), content: draft, contentHtml: draftHtml, links }],
+      status: 'Submitted',
+      draft: '',
+      draftHtml: '',
+      draftLinks: '',
+      updatedAt: Date.now(),
+    });
     logActivity('assignment_submitted', a.title, a.id);
-    setDraft(''); setLinks('');
+    setDraft('');
+    setDraftHtml('');
+    setLinks('');
+    setSaveStatus('idle');
+    draftRef.current?.setHtml('', true);
     app.toast(`Version ${subs.length + 1} submitted`);
   };
-  const startRevision = () => { const last = subs[subs.length - 1]; setDraft(last.content); setLinks(last.links || ''); patch('assignments', a.id, { status: 'In Progress', draft: last.content, draftLinks: last.links || '' }); };
-  const saveDraft = () => { const cur = live(); if (cur.draft !== draft || cur.draftLinks !== links) patch('assignments', a.id, { draft, draftLinks: links, ...(cur.status === 'Not Started' && draft.trim() ? { status: 'In Progress' } : {}) }); };
+
+  const startRevision = () => {
+    const last = subs[subs.length - 1];
+    const nextHtml = toEditorHtml(last.contentHtml, last.content);
+    setDraft(last.content || '');
+    setDraftHtml(nextHtml);
+    setLinks(last.links || '');
+    setSaveStatus('saved');
+    draftRef.current?.setHtml(nextHtml, true);
+    patch('assignments', a.id, {
+      status: 'In Progress',
+      draft: last.content || '',
+      draftHtml: nextHtml,
+      draftLinks: last.links || '',
+    });
+  };
 
   return (
     <div className="work">
       <h2 className="panel-title">Your work</h2>
       {a.status !== 'Completed' && (
         <div className="field">
-          <label htmlFor="as-draft">{subs.length ? `Draft of version ${subs.length + 1}` : 'Draft'} (Markdown)</label>
-          <textarea id="as-draft" className="input auto mono" rows={6} value={draft} onChange={(e) => setDraft(e.target.value)} onBlur={saveDraft} placeholder="Write your submission here, or paste it from another document." />
+          <label htmlFor="as-draft">{subs.length ? `Draft of version ${subs.length + 1}` : 'Draft'}</label>
+          <RichTextEditor
+            ref={draftRef}
+            id="as-draft"
+            variant="full"
+            bordered
+            ariaLabel={subs.length ? `Draft of version ${subs.length + 1}` : 'Assignment draft'}
+            minHeight="180px"
+            initialHtml={draftHtml}
+            saveStatus={saveStatus}
+            onChange={handleDraftChange}
+            placeholder="Write your submission here, or paste it from another document…"
+          />
           <label htmlFor="as-links">Links to files, decks or prototypes, one per line</label>
-          <textarea id="as-links" className="input auto" rows={2} value={links} onChange={(e) => setLinks(e.target.value)} onBlur={saveDraft} placeholder="https://…" />
+          <textarea id="as-links" className="input auto" rows={2} value={links} onChange={(e) => setLinks(e.target.value)} onBlur={saveLinks} placeholder="https://…" />
           <div className="row wrap">
             <button className="btn primary" disabled={!draft.trim() && !links.trim()} onClick={submit}><Send size={15} /> Submit version {subs.length + 1}</button>
             {subs.length > 0 && !draft.trim() && <button className="btn" onClick={startRevision}>Start a revision from version {subs.length}</button>}
@@ -86,7 +157,7 @@ function Work({ a }: { a: Doc }) {
           {cmp.map((i, k) => (
             <div key={k} className="card flat">
               <div className="row between"><b>Version {i + 1}</b><span className="muted small">{new Date(subs[i].ts).toLocaleDateString()} · score {scoreOf(subs[i].feedback?.scores) ?? '—'}</span></div>
-              <Markdown src={subs[i].content} className="prose sm" />
+              <RichContent html={subs[i].contentHtml} fallback={subs[i].content} className="prose sm" />
             </div>
           ))}
         </div>
@@ -102,6 +173,7 @@ function Version({ a, s, i, latest }: { a: Doc; s: any; i: number; latest: boole
   const sample = useSample();
   const [open, setOpen] = useState(latest);
   const [fb, setFb] = useState<any>(s.feedback || { scores: {}, strengths: '', weaknesses: '', missing: '', mentor: '', revision: '', result: '' });
+  const [fbRev, setFbRev] = useState(0);
   const [busy, setBusy] = useState(false);
   const score = scoreOf(fb.scores);
   const save = (result?: string) => {
@@ -122,7 +194,11 @@ function Version({ a, s, i, latest }: { a: Doc; s: any; i: number; latest: boole
         `Score meanings: ${RUBRIC.map(([k, l]) => `${k} = ${l}`).join('; ')}. Use 0 for a criterion the assignment does not test.`,
         { cache: false },
       );
-      setFb({ ...fb, ...r, scores: Object.fromEntries(RUBRIC.map(([k]) => [k, Math.max(0, Math.min(5, Math.round(Number(r?.scores?.[k]) || 0)))])), source: 'Claude' });
+      const htmlFields = Object.fromEntries(
+        (['strengths', 'weaknesses', 'missing', 'mentor', 'revision'] as const).map((k) => [`${k}Html`, toEditorHtml(undefined, r?.[k])]),
+      );
+      setFb({ ...fb, ...r, ...htmlFields, scores: Object.fromEntries(RUBRIC.map(([k]) => [k, Math.max(0, Math.min(5, Math.round(Number(r?.scores?.[k]) || 0)))])), source: 'Claude' });
+      setFbRev((n) => n + 1);
       app.toast('Draft feedback from Claude. Read it, adjust it, then save.');
     } catch (e) { const m = aiMessage(e); if (m) app.toast(m); }
     setBusy(false);
@@ -135,7 +211,7 @@ function Version({ a, s, i, latest }: { a: Doc; s: any; i: number; latest: boole
       </button>
       {open && (
         <>
-          {s.content ? <Markdown src={s.content} className="prose sm" /> : <p className="muted small">No written content.</p>}
+          {s.content || s.contentHtml ? <RichContent html={s.contentHtml} fallback={s.content} className="prose sm" /> : <p className="muted small">No written content.</p>}
           {(s.links || '').split('\n').filter((l: string) => /^https?:\/\//i.test(l.trim())).map((l: string) => <a key={l} className="link small" href={l.trim()} target="_blank" rel="noopener noreferrer">{l.trim()}</a>)}
           <div className="feedback">
             <div className="row between wrap">
@@ -154,7 +230,19 @@ function Version({ a, s, i, latest }: { a: Doc; s: any; i: number; latest: boole
               <div className="rubric-row total"><span>Overall</span><b className="num">{score !== null ? `${score} / 100` : '—'}</b></div>
             </div>
             {([['strengths', 'Strengths'], ['weaknesses', 'Weaknesses'], ['missing', 'Missing information'], ['mentor', 'Mentor feedback'], ['revision', 'Revision instructions']] as const).map(([k, label]) => (
-              <div className="field" key={k}><label htmlFor={`fb-${i}-${k}`}>{label}</label><textarea id={`fb-${i}-${k}`} className="input auto" rows={2} value={fb[k] || ''} onChange={(e) => setFb({ ...fb, [k]: e.target.value })} placeholder={k === 'mentor' ? 'Paste your mentor’s feedback here.' : ''} /></div>
+              <div className="field" key={`${k}-${fbRev}`}>
+                <label htmlFor={`fb-${i}-${k}`}>{label}</label>
+                <RichTextEditor
+                  id={`fb-${i}-${k}`}
+                  variant="compact"
+                  toolbarDock="bottom"
+                  ariaLabel={label}
+                  minHeight="72px"
+                  initialHtml={toEditorHtml(fb[`${k}Html`], fb[k])}
+                  placeholder={k === 'mentor' ? 'Paste your mentor’s feedback here…' : `Add ${label.toLowerCase()}…`}
+                  onChange={(html, text) => setFb((prev: any) => ({ ...prev, [k]: text, [`${k}Html`]: html }))}
+                />
+              </div>
             ))}
             <div className="row wrap">
               <button className="btn" onClick={() => save()}>Save feedback</button>

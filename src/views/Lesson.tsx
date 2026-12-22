@@ -1,9 +1,13 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, Bookmark, Check, CheckCircle2, Clock, ExternalLink, Pencil, Quote, Undo2, Layers, Play, PlayCircle, Circle } from 'lucide-react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ArrowLeft, ArrowRight, Bookmark, Check, CheckCircle2, Clock, ExternalLink, Pencil, Quote, Undo2, Layers, Circle } from 'lucide-react';
 import { addCard } from '../srs';
 import { all, get, patch, put, Doc } from '../store';
 import { Bar, useApp, useDebounced, Modal } from '../lib';
 import { HighlightableLesson } from '../components/HighlightableLesson';
+import { RichTextEditor, type RichTextEditorHandle } from '../components/RichTextEditor';
+import { LessonVideoSection } from '../components/LessonVideoPlayer';
+import { quoteToHtml, toEditorHtml, type SaveStatus } from '../richText';
+import type { VideoProgressEntry } from '../videoProgress';
 import {
   addSeconds, createNote, currentCourse, flatLessons, fmtMin, isDone, lessonsOf, locate, modulesOf, noteByTitle, pct,
   resumeTarget, setComplete, setSetting, stageLessons, stagesOf, wordCount,
@@ -125,24 +129,32 @@ function LessonView({ lessonId }: { lessonId: string }) {
 
           {!editing && lesson.content && <StudyPath lesson={lesson} prog={prog} done={done} />}
           {!editing && (lesson.videos || []).length > 0 && (
-            <section className="watch" aria-label="Video lessons">
-              <h2 className="panel-title"><PlayCircle size={15} /> Video lessons</h2>
-              <ul className="videos">
-                {(lesson.videos as any[]).map((v) => {
-                  const seen = (prog.watched || []).includes(v.id);
-                  return (
-                    <li key={v.id} className={`video ${seen ? 'seen' : ''}`}>
-                      <a className="video-play" href={`https://www.youtube.com/watch?v=${v.id}${v.list ? `&list=${v.list}` : ''}`} target="_blank" rel="noopener noreferrer" aria-label={`Watch on YouTube: ${v.title}`}><Play size={18} /></a>
-                      <span className="grow">
-                        <a className="row-title" href={`https://www.youtube.com/watch?v=${v.id}${v.list ? `&list=${v.list}` : ''}`} target="_blank" rel="noopener noreferrer">{v.title}</a>
-                        <span className="muted small">{[v.channel, v.duration, 'opens on YouTube'].filter(Boolean).join(' · ')}</span>
-                      </span>
-                      <label className="check small"><input type="checkbox" checked={seen} onChange={() => patch('progress', lessonId, { watched: seen ? (prog.watched || []).filter((x: string) => x !== v.id) : [...(prog.watched || []), v.id] })} /> Watched</label>
-                    </li>
-                  );
-                })}
-              </ul>
-            </section>
+            <LessonVideoSection
+              lessonId={lessonId}
+              videos={lesson.videos as any[]}
+              watchedIds={prog.watched || []}
+              videoTimes={prog.videoTimes}
+              onToggleWatched={(vid) => {
+                const cur = get('progress', lessonId)?.watched || [];
+                const seen = cur.includes(vid);
+                patch('progress', lessonId, {
+                  watched: seen ? cur.filter((x: string) => x !== vid) : [...cur, vid],
+                });
+              }}
+              onAutoWatched={(vid) => {
+                const cur = get('progress', lessonId)?.watched || [];
+                if (!cur.includes(vid)) {
+                  patch('progress', lessonId, { watched: [...cur, vid] });
+                  app.toast('Video marked as watched (90%+ completed)');
+                }
+              }}
+              onSaveProgress={(vid, entry: VideoProgressEntry) => {
+                const cur: any = get('progress', lessonId) || {};
+                patch('progress', lessonId, {
+                  videoTimes: { ...(cur.videoTimes || {}), [vid]: entry },
+                });
+              }}
+            />
           )}
           {editing ? (
             <LessonEditor lesson={lesson} />
@@ -259,28 +271,50 @@ function LessonNotes({ lesson, paneRef }: { lesson: Doc; paneRef: React.RefObjec
   const app = useApp();
   const existing = all('notes').find((n) => n.lessonId === lesson.id && n.category === 'Lecture Notes');
   const [text, setText] = useState(existing?.body || '');
+  const [saveStatus, setSaveStatus] = useState<SaveStatus>(existing ? 'saved' : 'idle');
   const idRef = useRef<string | null>(existing?.id || null);
-  const [save] = useDebounced((body: string) => {
+  const noteEditorRef = useRef<RichTextEditorHandle>(null);
+  const initialHtml = useMemo(() => toEditorHtml(existing?.richHtml, existing?.body), [lesson.id]);
+
+  const [save] = useDebounced((richHtml: string, body: string) => {
     if (!idRef.current) {
-      if (!body.trim()) return;
-      idRef.current = createNote({ title: `Notes: ${lesson.title}`, body, category: 'Lecture Notes', lessonId: lesson.id }).id;
+      if (!body.trim()) {
+        setSaveStatus('idle');
+        return;
+      }
+      idRef.current = createNote({ title: `Notes: ${lesson.title}`, body, richHtml, category: 'Lecture Notes', lessonId: lesson.id }).id;
     } else {
       const n = get('notes', idRef.current);
-      if (n && n.body !== body) put('notes', { ...n, body, updatedAt: Date.now() });
+      if (n && (n.body !== body || n.richHtml !== richHtml)) {
+        put('notes', { ...n, body, richHtml, updatedAt: Date.now() });
+      }
     }
-  }, 700);
-  const change = (v: string) => { setText(v); save(v); };
+    setSaveStatus('saved');
+  }, 600);
+
+  const handleChange = (nextHtml: string, nextBody: string) => {
+    setText(nextBody);
+    setSaveStatus('saving');
+    save(nextHtml, nextBody);
+  };
+
+  const openWiki = (title: string) => {
+    const n = noteByTitle(title) || createNote({ title });
+    app.go({ view: 'notes', noteId: n.id });
+  };
+
   const quote = () => {
     const sel = window.getSelection();
     const s = sel && paneRef.current?.contains(sel.anchorNode) ? sel.toString().trim() : '';
     if (!s) { app.toast('Select some text in the lesson first.'); return; }
-    change(`${text.trim() ? text.replace(/\s+$/, '') + '\n\n' : ''}> ${s.replace(/\n+/g, '\n> ')}\n\n`);
+    noteEditorRef.current?.appendHtml(quoteToHtml(s));
   };
-  const [card, setCard] = useState<{ front: string; back: string } | null>(null);
+
+  const [card, setCard] = useState<{ front: string; back: string; backHtml: string } | null>(null);
   const makeCard = () => {
     const sel = window.getSelection();
     const s = sel && paneRef.current?.contains(sel.anchorNode) ? sel.toString().trim() : '';
-    setCard({ front: '', back: s });
+    setCard({ front: '', back: s, backHtml: toEditorHtml(undefined, s) });
   };
   const cardCount = all('cards').filter((c) => c.lessonId === lesson.id).length;
   const others = all('notes').filter((n) => n.lessonId === lesson.id && n.id !== idRef.current);
@@ -290,7 +324,19 @@ function LessonNotes({ lesson, paneRef }: { lesson: Doc; paneRef: React.RefObjec
         <h2 className="panel-title">My notes</h2>
         <span className="muted small num">{wordCount(text)} words</span>
       </div>
-      <textarea id="lesson-note" className="input notes-area" value={text} onChange={(e) => change(e.target.value)} placeholder={'What is the idea in your own words?\nWhat surprised you?\nWhat is still unclear?\n\nLink ideas with [[Note title]].'} />
+      <RichTextEditor
+        ref={noteEditorRef}
+        id="lesson-note"
+        variant="compact"
+        toolbarDock="top"
+        ariaLabel="Lesson notes"
+        className="lesson-notes-rte"
+        initialHtml={initialHtml}
+        saveStatus={saveStatus}
+        onChange={handleChange}
+        onWiki={openWiki}
+        placeholder="What is the idea in your own words? Use shortcuts or focus to format, and [[Note title]] to link ideas."
+      />
       <div className="row wrap">
         <button className="btn sm" onClick={quote}><Quote size={14} /> Quote selection</button>
         <button className="btn sm" id="make-card" onClick={makeCard}><Layers size={14} /> Make flashcard</button>
@@ -300,9 +346,21 @@ function LessonNotes({ lesson, paneRef }: { lesson: Doc; paneRef: React.RefObjec
       {card && (
         <Modal title="New flashcard from this lesson" onClose={() => setCard(null)}>
           <div className="field"><label htmlFor="fc-front">Question (front)</label><textarea id="fc-front" className="input" rows={2} autoFocus value={card.front} onChange={(e) => setCard({ ...card, front: e.target.value })} placeholder="Ask something you should be able to answer from memory." /></div>
-          <div className="field"><label htmlFor="fc-back">Answer (back)</label><textarea id="fc-back" className="input" rows={4} value={card.back} onChange={(e) => setCard({ ...card, back: e.target.value })} placeholder="Select text in the lesson first to prefill this, then put it in your own words." /></div>
+          <div className="field">
+            <label htmlFor="fc-back">Answer (back)</label>
+            <RichTextEditor
+              id="fc-back"
+              variant="compact"
+              toolbarDock="bottom"
+              ariaLabel="Flashcard answer"
+              minHeight="104px"
+              initialHtml={card.backHtml}
+              onChange={(html, plain) => setCard((c) => (c ? { ...c, back: plain, backHtml: html } : c))}
+              placeholder="Select text in the lesson first to prefill this, then put it in your own words."
+            />
+          </div>
           <div className="modal-actions"><button className="btn" onClick={() => setCard(null)}>Cancel</button>
-            <button className="btn primary" disabled={!card.front.trim() || !card.back.trim()} onClick={() => { addCard({ front: card.front.trim(), back: card.back.trim(), lessonId: lesson.id, tags: [] }); setCard(null); app.toast('Flashcard added. It is due for its first review now.'); }}>Add flashcard</button></div>
+            <button className="btn primary" disabled={!card.front.trim() || !card.back.trim()} onClick={() => { addCard({ front: card.front.trim(), back: card.back.trim(), backHtml: card.backHtml, lessonId: lesson.id, tags: [] }); setCard(null); app.toast('Flashcard added. It is due for its first review now.'); }}>Add flashcard</button></div>
         </Modal>
       )}
       {others.length > 0 && (

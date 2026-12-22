@@ -317,12 +317,120 @@ export function isHtmlEmpty(html: string): boolean {
   return text.length === 0;
 }
 
+export type EditorVariant = 'full' | 'compact';
+export type ToolbarDock = 'top' | 'bottom';
+export type SaveStatus = 'idle' | 'saving' | 'saved';
+
 /**
  * Determine which toolbar groups stay inline vs collapse into the compact "..." overflow menu
- * based on available toolbar width.
+ * in Full Mode based on available toolbar width.
  */
 export function computeOverflowTier(toolbarWidth: number): 'full' | 'compact' | 'minimal' {
   if (toolbarWidth >= 560) return 'full';
   if (toolbarWidth >= 420) return 'compact';
   return 'minimal';
 }
+
+/**
+ * Determine which compact-mode tools stay inline vs collapse into "..." on very narrow containers
+ * (e.g., Lesson Notes sidebar or small mobile inputs).
+ */
+export function computeCompactOverflow(toolbarWidth: number): 'compact-full' | 'compact-tight' {
+  if (toolbarWidth >= 256) return 'compact-full';
+  return 'compact-tight';
+}
+
+/**
+ * Format an honest, human-readable auto-save status label.
+ */
+export function formatSaveStatus(status: SaveStatus): string {
+  if (status === 'saving') return 'Saving…';
+  if (status === 'saved') return 'Saved';
+  return '';
+}
+
+/**
+ * Detect whether a stored string contains rich HTML tags vs plain text / Markdown.
+ */
+export function hasRichMarkup(value: string): boolean {
+  if (!value) return false;
+  return /<\/?(p|div|h[1-3]|strong|b|em|i|u|s|strike|del|span|mark|ul|ol|li|a|blockquote|br)\b/i.test(value);
+}
+
+/**
+ * Normalize either stored rich HTML or legacy Markdown/plain text into clean editor HTML.
+ */
+export function toEditorHtml(richHtml?: string, fallbackText?: string): string {
+  if (richHtml && richHtml.trim()) return sanitizeRichHtml(richHtml);
+  if (!fallbackText || !fallbackText.trim()) return '';
+  if (hasRichMarkup(fallbackText)) return sanitizeRichHtml(fallbackText);
+  return markdownToEditorHtml(fallbackText);
+}
+
+/**
+ * Extract a clean single-line plain-text snippet for lists, tables, and summaries
+ * so raw HTML tags or Markdown syntax never leak into previews.
+ */
+export function htmlToDisplaySnippet(value?: string, maxLen = 110): string {
+  if (!value) return '';
+  const plain = hasRichMarkup(value) ? htmlToPlainText(value) : value;
+  const clean = plain.replace(/[#>*_`]/g, '').replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  return clean.length > maxLen ? `${clean.slice(0, maxLen - 1).trimEnd()}…` : clean;
+}
+
+/**
+ * Escape plain text safely for insertion into HTML (e.g., Lesson "Quote selection").
+ */
+export function quoteToHtml(text: string): string {
+  const escaped = (text || '')
+    .trim()
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/\n+/g, '<br>');
+  if (!escaped) return '';
+  return `<blockquote><p>${escaped}</p></blockquote><p><br></p>`;
+}
+
+export const JOURNAL_PROMPTS: Record<'Daily' | 'Weekly', { key: string; label: string }[]> = {
+  Daily: [
+    { key: 'learned', label: 'What did I learn today?' },
+    { key: 'challenge', label: 'What was the most challenging concept?' },
+    { key: 'changed', label: 'What did I understand differently?' },
+    { key: 'question', label: 'What question remains unanswered?' },
+    { key: 'apply', label: 'How could I apply this knowledge?' },
+  ],
+  Weekly: [
+    { key: 'achievement', label: 'Biggest learning achievement' },
+    { key: 'gap', label: 'Most important knowledge gap' },
+    { key: 'output', label: 'Best practical output' },
+    { key: 'mistake', label: 'Biggest mistake' },
+    { key: 'improve', label: 'What I should improve next week' },
+    { key: 'explore', label: 'What I want to explore further' },
+  ],
+};
+
+/**
+ * Build a clean Google Docs-style structured reflection template for Learning Journal entries.
+ */
+export function buildJournalTemplateHtml(kind: 'Daily' | 'Weekly'): string {
+  return JOURNAL_PROMPTS[kind]
+    .map((p) => `<h2>${p.label}</h2><p><br></p>`)
+    .join('');
+}
+
+/**
+ * Migrate any legacy multi-field Learning Journal entry into a single rich HTML reflection document.
+ */
+export function legacyJournalToHtml(doc: Record<string, any>): string {
+  if (doc.richHtml && String(doc.richHtml).trim()) return sanitizeRichHtml(String(doc.richHtml));
+  if (doc.body && String(doc.body).trim()) return toEditorHtml(undefined, String(doc.body));
+  const kind: 'Daily' | 'Weekly' = doc.type === 'Weekly' ? 'Weekly' : 'Daily';
+  const prompts = JOURNAL_PROMPTS[kind];
+  const parts = prompts
+    .filter((p) => typeof doc[p.key] === 'string' && doc[p.key].trim())
+    .map((p) => `<h2>${p.label}</h2>${toEditorHtml(undefined, doc[p.key])}`);
+  return parts.length ? sanitizeRichHtml(parts.join('')) : '';
+}
+

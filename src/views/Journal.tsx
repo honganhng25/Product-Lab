@@ -1,27 +1,64 @@
+import { createRef } from 'react';
+import { FileText } from 'lucide-react';
 import { all, get, Doc } from '../store';
 import { useApp } from '../lib';
-import { Records, Config, Field, Tabs } from '../records';
+import { Records, Config, Tabs } from '../records';
 import { currentCourse, dayKey, logOncePerDay, stagesOf, wordCount } from '../model';
 import { evidence } from '../insight';
 import { HighlightsJournal } from '../components/HighlightsJournal';
 import { allHighlights } from '../highlights';
+import type { RichTextEditorHandle } from '../components/RichTextEditor';
+import { JOURNAL_PROMPTS, buildJournalTemplateHtml, htmlToPlainText, legacyJournalToHtml } from '../richText';
 
-const a = (key: string, label: string): Field => ({ key, label, type: 'area', rows: 2 });
-const DAILY = [a('learned', 'What did I learn today?'), a('challenge', 'What was the most challenging concept?'), a('changed', 'What did I understand differently?'), a('question', 'What question remains unanswered?'), a('apply', 'How could I apply this knowledge?')];
-const WEEKLY = [a('achievement', 'Biggest learning achievement'), a('gap', 'Most important knowledge gap'), a('output', 'Best practical output'), a('mistake', 'Biggest mistake'), a('improve', 'What I should improve next week'), a('explore', 'What I want to explore further')];
-const KEYS = [...DAILY, ...WEEKLY].map((f) => f.key);
-const words = (d: Doc) => KEYS.reduce((n, k) => n + wordCount(d[k] || ''), 0);
+const LEGACY_KEYS = [...JOURNAL_PROMPTS.Daily, ...JOURNAL_PROMPTS.Weekly].map((p) => p.key);
+const words = (d: Doc) => {
+  if (typeof d.body === 'string' && d.body.trim()) return wordCount(d.body);
+  return LEGACY_KEYS.reduce((n, k) => n + wordCount(d[k] || ''), 0);
+};
+
+const journalEditorRef = createRef<RichTextEditorHandle>();
 
 const journalCfg: Config = {
   coll: 'journal', view: 'journal', tab: 'entries', noun: 'entry', heading: 'Learning Journal',
   intro: 'A private record of what you learned and how your thinking changed. A reflection of 50 words or more counts toward your streak.',
-  sections: (d) => (d.type === 'Weekly' ? WEEKLY : DAILY),
+  top: (d, { setFields }) => {
+    const kind: 'Daily' | 'Weekly' = d.type === 'Weekly' ? 'Weekly' : 'Daily';
+    const insertPrompts = (templateKind: 'Daily' | 'Weekly') => {
+      const tpl = buildJournalTemplateHtml(templateKind);
+      if (journalEditorRef.current) {
+        journalEditorRef.current.appendHtml(tpl);
+        journalEditorRef.current.focus();
+      } else {
+        setFields({ richHtml: tpl, body: htmlToPlainText(tpl) });
+      }
+    };
+    return (
+      <div className="row wrap small rte-prompt-bar">
+        <span className="muted">Need structure?</span>
+        <button type="button" className="btn sm ghost" onClick={() => insertPrompts(kind)}>
+          <FileText size={13} /> Insert {kind.toLowerCase()} reflection prompts
+        </button>
+      </div>
+    );
+  },
+  sections: [
+    {
+      key: 'body',
+      richKey: 'richHtml',
+      label: '',
+      type: 'area',
+      richMode: 'full',
+      editorRef: journalEditorRef,
+      initialHtml: (d) => legacyJournalToHtml(d),
+      placeholder: 'Reflect on what you learned, what surprised you, or insert guided prompts above…',
+    },
+  ],
   meta: [
     { key: 'type', label: 'Reflection', type: 'select', options: ['Daily', 'Weekly'] },
     { key: 'date', label: 'Date', type: 'date' },
     { key: 'mood', label: 'How the session felt', type: 'select', options: ['', 'Energised', 'Steady', 'Confused', 'Tired'] },
   ],
-  defaults: () => ({ type: 'Daily', date: dayKey(), title: new Date().toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'short' }) }),
+  defaults: () => ({ type: 'Daily', date: dayKey(), body: '', richHtml: '', title: new Date().toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'short' }) }),
   filters: [{ label: 'All', test: () => true }, { label: 'Daily', test: (d) => d.type !== 'Weekly' }, { label: 'Weekly', test: (d) => d.type === 'Weekly' }],
   badge: (d) => d.type,
   summary: (d) => `${d.date || ''} · ${words(d)} words`,
@@ -107,7 +144,7 @@ function Timeline({ tabs }: { tabs: any }) {
 const resourceCfg: Config = {
   coll: 'resources', view: 'resources', noun: 'resource', heading: 'Resource Library',
   intro: 'Articles, books, courses, videos, papers and podcasts worth keeping, with your own notes and a reading queue.',
-  sections: [{ key: 'notes', label: 'My notes and takeaways', type: 'area', rows: 6 }],
+  sections: [{ key: 'notes', label: 'My notes and takeaways', type: 'area', richMode: 'full', placeholder: 'Capture key takeaways, quotes, and questions from this resource…' }],
   meta: [
     { key: 'url', label: 'Link', type: 'url', placeholder: 'https://' },
     { key: 'type', label: 'Type', type: 'select', options: ['Article', 'Book', 'Course', 'Video', 'Research paper', 'Podcast', 'Case study', 'Website', 'Documentation'] },

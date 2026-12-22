@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Home as HomeIcon, Map, BookOpen, NotebookPen, Search, Zap, Flame, Settings as SettingsIcon, Menu, X,
   Moon, Sun, ClipboardList, Repeat, BarChart3, FlaskConical, PenLine, Library, Check, CloudOff, Cloud, Copy, CalendarDays, Sparkles, Compass,
+  PanelLeftClose, PanelLeftOpen,
 } from 'lucide-react';
 import { useStore, status, boot, get, all, put, merge, replaceAll, retryFailed, COLLS } from './store';
 import { Ctx, Route, Confirm, Modal, saveFile, useApp } from './lib';
@@ -22,6 +23,8 @@ import { Mentor } from './views/Mentor';
 import { Guide } from './views/Guide';
 import { FocusButton } from './focus';
 import { dueCards } from './srs';
+import { RichTextEditor } from './components/RichTextEditor';
+import { NAV_PINNED_STORAGE_KEY, resolveSidebarCollapsed, toggleSidebarState } from './videoProgress';
 
 const VIEWS = ['home', 'curriculum', 'lesson', 'notes', 'assignments', 'projects', 'revision', 'planner', 'analytics', 'journal', 'resources', 'mentor', 'guide', 'roadmap', 'settings'];
 // claude.ai reserves #settings, so that view lives under another hash name.
@@ -61,6 +64,15 @@ export function App() {
     return { view: fromHash(location.hash.slice(1)) || 'home' };
   });
   const [drawer, setDrawer] = useState(false);
+  const [navPinnedCollapsed, setNavPinnedCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(NAV_PINNED_STORAGE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [lessonNavExpanded, setLessonNavExpanded] = useState(false);
+  const [railTooltip, setRailTooltip] = useState<{ label: string; top: number; left: number } | null>(null);
   const [palette, setPalette] = useState(false);
   const [capture, setCapture] = useState(false);
   const [confirm, setConfirm] = useState<Confirm | null>(null);
@@ -71,6 +83,40 @@ export function App() {
   useEffect(() => { boot(); }, []);
   const theme = settings().theme;
   useEffect(() => applyTheme(theme), [theme]);
+
+  const navCollapsed = resolveSidebarCollapsed(route.view, navPinnedCollapsed, lessonNavExpanded);
+
+  useEffect(() => {
+    if (route.view !== 'lesson') {
+      setLessonNavExpanded(false);
+    }
+    setRailTooltip(null);
+  }, [route.view]);
+
+  useEffect(() => {
+    if (!navCollapsed) setRailTooltip(null);
+  }, [navCollapsed]);
+
+  const toggleSidebar = useCallback(() => {
+    const next = toggleSidebarState(route.view, navPinnedCollapsed, lessonNavExpanded);
+    setNavPinnedCollapsed(next.pinnedCollapsed);
+    setLessonNavExpanded(next.lessonExpanded);
+    try {
+      localStorage.setItem(NAV_PINNED_STORAGE_KEY, next.pinnedCollapsed ? '1' : '0');
+    } catch {
+      /* ignore */
+    }
+    setRailTooltip(null);
+  }, [route.view, navPinnedCollapsed, lessonNavExpanded]);
+
+  const showRailTip = useCallback(
+    (label: string, el: HTMLElement) => {
+      if (!navCollapsed) return;
+      const r = el.getBoundingClientRect();
+      setRailTooltip({ label, top: r.top + r.height / 2, left: r.right + 10 });
+    },
+    [navCollapsed],
+  );
 
   const go = useCallback((r: Route) => {
     setRoute(r);
@@ -136,27 +182,74 @@ export function App() {
 
   return (
     <Ctx.Provider value={api}>
-      <div className={`shell ${drawer ? 'drawer-open' : ''}`}>
+      <div
+        className={`shell ${drawer ? 'drawer-open' : ''} ${navCollapsed ? 'nav-collapsed' : ''}`}
+        data-nav-collapsed={navCollapsed ? 'true' : 'false'}
+      >
         <aside className="sidebar" aria-label="Main navigation">
           <div className="brand">
+            <button
+              type="button"
+              className="icon-btn sidebar-toggle hide-mobile"
+              data-testid="sidebar-toggle"
+              aria-label={navCollapsed ? 'Expand navigation sidebar' : 'Collapse navigation sidebar'}
+              aria-expanded={!navCollapsed}
+              onClick={toggleSidebar}
+              onMouseEnter={(e) => showRailTip('Expand navigation', e.currentTarget)}
+              onFocus={(e) => showRailTip('Expand navigation', e.currentTarget)}
+              onMouseLeave={() => setRailTooltip(null)}
+              onBlur={() => setRailTooltip(null)}
+            >
+              {navCollapsed ? <PanelLeftOpen size={17} /> : <PanelLeftClose size={16} />}
+            </button>
             <span className="brand-mark sm">PL</span>
             <span className="brand-name">Product Lab</span>
             <button className="icon-btn only-mobile" aria-label="Close menu" onClick={() => setDrawer(false)}><X size={18} /></button>
           </div>
           <nav className="nav">
             {NAV.map((n) => (
-              <button key={n.view} className={`nav-item ${route.view === n.view ? 'active' : ''}`} aria-current={route.view === n.view ? 'page' : undefined} onClick={() => go({ view: n.view })}>
-                <n.icon size={16} /> <span>{n.label}</span>{n.view === 'revision' && due > 0 && <span className="vtag">{due}</span>}
+              <button
+                key={n.view}
+                className={`nav-item ${route.view === n.view ? 'active' : ''}`}
+                aria-label={n.label}
+                aria-current={route.view === n.view ? 'page' : undefined}
+                onClick={() => go({ view: n.view })}
+                onMouseEnter={(e) => showRailTip(n.view === 'revision' && due > 0 ? `${n.label} (${due} due)` : n.label, e.currentTarget)}
+                onFocus={(e) => showRailTip(n.view === 'revision' && due > 0 ? `${n.label} (${due} due)` : n.label, e.currentTarget)}
+                onMouseLeave={() => setRailTooltip(null)}
+                onBlur={() => setRailTooltip(null)}
+              >
+                <n.icon size={16} />
+                <span className="nav-text">{n.label}</span>
+                {n.view === 'revision' && due > 0 && <span className="vtag">{due}</span>}
               </button>
             ))}
           </nav>
           <div className="sidebar-foot">
-            <button className={`nav-item ${route.view === 'settings' ? 'active' : ''}`} onClick={() => go({ view: 'settings' })}>
-              <SettingsIcon size={16} /> <span>Settings & data</span>
+            <button
+              className={`nav-item ${route.view === 'settings' ? 'active' : ''}`}
+              aria-label="Settings & data"
+              onClick={() => go({ view: 'settings' })}
+              onMouseEnter={(e) => showRailTip('Settings & data', e.currentTarget)}
+              onFocus={(e) => showRailTip('Settings & data', e.currentTarget)}
+              onMouseLeave={() => setRailTooltip(null)}
+              onBlur={() => setRailTooltip(null)}
+            >
+              <SettingsIcon size={16} /> <span className="nav-text">Settings & data</span>
             </button>
-            <SaveStatus />
+            <SaveStatus collapsed={navCollapsed} />
           </div>
         </aside>
+        {navCollapsed && railTooltip && (
+          <div
+            className="nav-rail-tooltip"
+            role="tooltip"
+            data-testid="nav-rail-tooltip"
+            style={{ top: railTooltip.top, left: railTooltip.left }}
+          >
+            {railTooltip.label}
+          </div>
+        )}
         <div className="scrim" onClick={() => setDrawer(false)} />
 
         <div className="main">
@@ -228,12 +321,27 @@ export function App() {
   );
 }
 
-function SaveStatus() {
+function SaveStatus({ collapsed = false }: { collapsed?: boolean }) {
   const where = status.mode === 'db' ? 'your Claude account' : 'this browser';
-  if (status.save === 'error')
-    return <button className="save-status err" onClick={retryFailed}><CloudOff size={13} /> Some changes didn’t save. Retry</button>;
-  if (status.save === 'saving') return <div className="save-status"><Cloud size={13} /> Saving…</div>;
-  return <div className="save-status"><Check size={13} /> Saved to {where}</div>;
+  if (status.save === 'error') {
+    return (
+      <button className="save-status err" onClick={retryFailed} title="Some changes didn’t save. Retry">
+        <CloudOff size={13} /> {!collapsed && <span>Some changes didn’t save. Retry</span>}
+      </button>
+    );
+  }
+  if (status.save === 'saving') {
+    return (
+      <div className="save-status" title="Saving…">
+        <Cloud size={13} /> {!collapsed && <span>Saving…</span>}
+      </div>
+    );
+  }
+  return (
+    <div className="save-status" title={`Saved to ${where}`}>
+      <Check size={13} /> {!collapsed && <span>Saved to {where}</span>}
+    </div>
+  );
 }
 
 // ---------- first run ----------
@@ -350,11 +458,19 @@ function Capture({ onClose }: { onClose: () => void }) {
   const app = useApp();
   const [type, setType] = useState(CAPTURE_TYPES[0]);
   const [text, setText] = useState('');
+  const [html, setHtml] = useState('');
   const save = () => {
     const t = text.trim();
     if (!t) return;
     const first = t.split('\n')[0];
-    createNote({ title: first.length > 70 ? first.slice(0, 67) + '…' : first, body: t, inbox: true, category: 'Personal Insights', tags: [type.toLowerCase()] });
+    createNote({
+      title: first.length > 70 ? first.slice(0, 67) + '…' : first,
+      body: t,
+      richHtml: html,
+      inbox: true,
+      category: 'Personal Insights',
+      tags: [type.toLowerCase()],
+    });
     app.toast('Captured to your inbox');
     onClose();
   };
@@ -365,10 +481,20 @@ function Capture({ onClose }: { onClose: () => void }) {
           <button key={t} role="radio" aria-checked={type === t} className={`chip ${type === t ? 'on' : ''}`} onClick={() => setType(t)}>{t}</button>
         ))}
       </div>
-      <textarea
-        id="capture-text" className="input" rows={5} autoFocus value={text} placeholder="Write it down before it goes. The first line becomes the title."
-        onChange={(e) => setText(e.target.value)}
-        onKeyDown={(e) => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') save(); }}
+      <RichTextEditor
+        id="capture-text"
+        variant="compact"
+        toolbarDock="bottom"
+        ariaLabel="Quick capture note"
+        minHeight="116px"
+        autoFocus
+        initialHtml=""
+        placeholder="Write it down before it goes. The first line becomes the title."
+        onChange={(nextHtml, nextText) => {
+          setHtml(nextHtml);
+          setText(nextText);
+        }}
+        onSubmitShortcut={save}
       />
       <div className="modal-actions">
         <span className="muted small grow">Lands in Notes → Inbox. Ctrl/⌘ + Enter saves.</span>

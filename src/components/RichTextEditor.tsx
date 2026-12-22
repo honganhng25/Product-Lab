@@ -1,4 +1,4 @@
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import { forwardRef, useCallback, useEffect, useId, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import {
   AlignCenter,
   AlignLeft,
@@ -31,9 +31,11 @@ import {
   TEXT_COLORS,
   canRedo,
   canUndo,
+  computeCompactOverflow,
   computeOverflowTier,
   createHistory,
   detectIsMac,
+  formatSaveStatus,
   formatShortcut,
   formatTooltip,
   htmlToPlainText,
@@ -45,11 +47,34 @@ import {
   sanitizeRichHtml,
   undoHistory,
   type EditorCommand,
+  type EditorVariant,
   type HistoryState,
+  type SaveStatus,
+  type ToolbarDock,
 } from '../richText';
 
 export type RichTextEditorHandle = {
   focus: () => void;
+  setHtml: (html: string, resetHistory?: boolean) => void;
+  appendHtml: (html: string) => void;
+};
+
+export type RichTextEditorProps = {
+  initialHtml: string;
+  variant?: EditorVariant;
+  toolbarDock?: ToolbarDock;
+  bordered?: boolean;
+  id?: string;
+  ariaLabel?: string;
+  placeholder?: string;
+  minHeight?: number | string;
+  autoFocus?: boolean;
+  saveStatus?: SaveStatus;
+  onChange: (richHtml: string, plainText: string) => void;
+  onBlur?: () => void;
+  onWiki?: (title: string) => void;
+  onSubmitShortcut?: () => void;
+  className?: string;
 };
 
 type BlockStyle = 'p' | 'h1' | 'h2' | 'h3';
@@ -186,22 +211,40 @@ function ToolBtn({
   );
 }
 
-export const RichTextEditor = forwardRef<
-  RichTextEditorHandle,
+export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorProps>(function RichTextEditor(
   {
-    initialHtml: string;
-    placeholder?: string;
-    onChange: (richHtml: string, plainText: string) => void;
-    onWiki?: (title: string) => void;
-  }
->(function RichTextEditor({ initialHtml, placeholder = 'Start writing, or format with the toolbar and shortcuts…', onChange, onWiki }, ref) {
+    initialHtml,
+    variant = 'full',
+    toolbarDock,
+    bordered = false,
+    id,
+    ariaLabel = 'Rich text editor',
+    placeholder = 'Start writing, or use the formatting toolbar and keyboard shortcuts…',
+    minHeight,
+    autoFocus = false,
+    saveStatus = 'idle',
+    onChange,
+    onBlur,
+    onWiki,
+    onSubmitShortcut,
+    className = '',
+  },
+  ref,
+) {
+  const autoId = useId();
+  const canvasId = id || `rte-${autoId}`;
+  const isCompact = variant === 'compact';
+  const effectiveDock: ToolbarDock = toolbarDock || (isCompact ? 'bottom' : 'top');
   const isMac = useMemo(() => detectIsMac(), []);
+
+  const rootRef = useRef<HTMLDivElement>(null);
   const editorRef = useRef<HTMLDivElement>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
   const savedRangeRef = useRef<Range | null>(null);
   const typingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
+  const lastEmittedHtmlRef = useRef<string | null>(null);
 
   const initialClean = useMemo(() => sanitizeRichHtml(initialHtml), [initialHtml]);
   const [history, setHistory] = useState<HistoryState>(() => createHistory(initialClean));
@@ -211,7 +254,9 @@ export const RichTextEditor = forwardRef<
   const [empty, setEmpty] = useState(() => isHtmlEmpty(initialClean));
   const [formats, setFormats] = useState<ActiveFormats>(DEFAULT_FORMATS);
   const [openMenu, setOpenMenu] = useState<OpenMenu>(null);
+  const [isFocused, setIsFocused] = useState(false);
   const [overflowTier, setOverflowTier] = useState<'full' | 'compact' | 'minimal'>('full');
+  const [compactTier, setCompactTier] = useState<'compact-full' | 'compact-tight'>('compact-full');
 
   // Link popover form state
   const [linkText, setLinkText] = useState('');
@@ -223,26 +268,74 @@ export const RichTextEditor = forwardRef<
     focus: () => {
       editorRef.current?.focus();
     },
+    setHtml: (html: string, resetHistory = false) => {
+      const el = editorRef.current;
+      if (!el) return;
+      const clean = sanitizeRichHtml(html);
+      lastEmittedHtmlRef.current = clean;
+      el.innerHTML = clean;
+      setEmpty(isHtmlEmpty(clean));
+      if (resetHistory) {
+        const nextH = createHistory(clean);
+        historyRef.current = nextH;
+        setHistory(nextH);
+      } else {
+        const nextH = pushHistory(historyRef.current, clean);
+        historyRef.current = nextH;
+        setHistory(nextH);
+      }
+      onChangeRef.current(clean, htmlToPlainText(clean));
+    },
+    appendHtml: (html: string) => {
+      const el = editorRef.current;
+      if (!el) return;
+      const cleanFragment = sanitizeRichHtml(html);
+      if (!cleanFragment) return;
+      const cur = sanitizeRichHtml(el.innerHTML);
+      const merged = isHtmlEmpty(cur) ? cleanFragment : `${cur}${cleanFragment}`;
+      lastEmittedHtmlRef.current = merged;
+      el.innerHTML = merged;
+      setEmpty(isHtmlEmpty(merged));
+      const nextH = pushHistory(historyRef.current, merged);
+      historyRef.current = nextH;
+      setHistory(nextH);
+      onChangeRef.current(merged, htmlToPlainText(merged));
+      placeCaretAtEnd(el);
+    },
   }));
 
-  // Mount initial sanitized HTML once per note instance
+  // Mount initial sanitized HTML once per note/record instance (skip echoing our own emitted HTML)
   useEffect(() => {
     const el = editorRef.current;
     if (!el) return;
+    if (lastEmittedHtmlRef.current !== null && initialClean === lastEmittedHtmlRef.current) return;
+    lastEmittedHtmlRef.current = initialClean;
     el.innerHTML = initialClean;
     setEmpty(isHtmlEmpty(initialClean));
+    const freshH = createHistory(initialClean);
+    historyRef.current = freshH;
+    setHistory(freshH);
     try {
       document.execCommand('defaultParagraphSeparator', false, 'p');
     } catch { /* ignore unsupported browsers */ }
   }, [initialClean]);
 
-  // Measure toolbar width to gracefully tuck secondary tools into "..." overflow menu
   useEffect(() => {
-    const el = toolbarRef.current;
+    if (!autoFocus) return;
+    const raf = requestAnimationFrame(() => editorRef.current?.focus());
+    return () => cancelAnimationFrame(raf);
+  }, [autoFocus]);
+
+  // Measure container width to gracefully tuck secondary tools into "..." overflow menu
+  useEffect(() => {
+    const el = rootRef.current;
     if (!el) return;
     const update = () => {
       const w = el.getBoundingClientRect().width;
-      if (w > 0) setOverflowTier(computeOverflowTier(w));
+      if (w > 0) {
+        setOverflowTier(computeOverflowTier(w));
+        setCompactTier(computeCompactOverflow(w));
+      }
     };
     update();
     const ro = new ResizeObserver(update);
@@ -401,6 +494,7 @@ export const RichTextEditor = forwardRef<
     });
 
     const html = sanitizeRichHtml(el.innerHTML);
+    lastEmittedHtmlRef.current = html;
     setEmpty(isHtmlEmpty(html));
     onChangeRef.current(html, htmlToPlainText(html));
 
@@ -433,6 +527,7 @@ export const RichTextEditor = forwardRef<
         if (res.html !== null) {
           historyRef.current = res.state;
           setHistory(res.state);
+          lastEmittedHtmlRef.current = res.html;
           el.innerHTML = res.html;
           setEmpty(isHtmlEmpty(res.html));
           onChangeRef.current(res.html, htmlToPlainText(res.html));
@@ -447,6 +542,7 @@ export const RichTextEditor = forwardRef<
     if (res.html === null) return;
     historyRef.current = res.state;
     setHistory(res.state);
+    lastEmittedHtmlRef.current = res.html;
     el.innerHTML = res.html;
     setEmpty(isHtmlEmpty(res.html));
     onChangeRef.current(res.html, htmlToPlainText(res.html));
@@ -462,6 +558,7 @@ export const RichTextEditor = forwardRef<
     if (res.html === null) return;
     historyRef.current = res.state;
     setHistory(res.state);
+    lastEmittedHtmlRef.current = res.html;
     el.innerHTML = res.html;
     setEmpty(isHtmlEmpty(res.html));
     onChangeRef.current(res.html, htmlToPlainText(res.html));
@@ -880,6 +977,14 @@ export const RichTextEditor = forwardRef<
   );
 
   const onEditorKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    // Support Cmd/Ctrl + Enter for quick-submit composers (Daily Question, Quick Capture, Mentor)
+    if (onSubmitShortcut && (e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+      e.preventDefault();
+      e.stopPropagation();
+      onSubmitShortcut();
+      return;
+    }
+
     const matched = matchEditorShortcut(e.nativeEvent, isMac);
     if (matched) {
       e.preventDefault();
@@ -968,675 +1073,901 @@ export const RichTextEditor = forwardRef<
 
   const activeStyleLabel = BLOCK_STYLES.find((s) => s.id === formats.block)?.label || 'Normal text';
   const showOverflowBtn = overflowTier !== 'full';
+  const compactToolbarVisible = !isCompact || isFocused || openMenu !== null;
+  const saveStatusLabel = formatSaveStatus(saveStatus);
 
-  return (
-    <div className="rte" data-rich-editor="true">
-      <div className="rte-toolbar-wrap" ref={toolbarRef}>
-        <div className="rte-toolbar" role="toolbar" aria-label="Rich text formatting">
-          {/* Group 1: History */}
-          <div className="rte-group" role="group" aria-label="History">
-            <ToolBtn
-              label="Undo"
-              command="undo"
-              isMac={isMac}
-              disabled={!canUndo(history)}
-              tipAlign="left"
-              onClick={() => runCommand('undo')}
-            >
-              <Undo2 size={15} />
+  const handleRootFocus = () => {
+    setIsFocused(true);
+  };
+
+  const handleRootBlur = (e: React.FocusEvent<HTMLDivElement>) => {
+    const nextTarget = e.relatedTarget as Node | null;
+    if (nextTarget && rootRef.current?.contains(nextTarget)) return;
+    setIsFocused(false);
+    setOpenMenu(null);
+    onBlur?.();
+  };
+
+  const linkPopoverNode = openMenu === 'link' && (
+    <form className="rte-link-popover" onSubmit={submitLink} role="dialog" aria-label="Insert link" data-testid="rte-link-popover">
+      <div className="rte-link-fields">
+        <label className="field">
+          <span>Text</span>
+          <input
+            id={`${canvasId}-link-text`}
+            className="input"
+            value={linkText}
+            onChange={(e) => setLinkText(e.target.value)}
+            placeholder="Link text"
+          />
+        </label>
+        <label className="field">
+          <span>URL</span>
+          <input
+            id={`${canvasId}-link-url`}
+            className="input"
+            autoFocus
+            value={linkUrl}
+            onChange={(e) => {
+              setLinkUrl(e.target.value);
+              if (linkError) setLinkError('');
+            }}
+            placeholder="https://example.com"
+          />
+        </label>
+      </div>
+      {linkError && <p className="err small">{linkError}</p>}
+      <div className="row between wrap">
+        <div className="row">
+          {editingAnchor && (
+            <>
+              <button type="button" className="btn sm danger-text" onClick={removeLink}>
+                <Unlink size={13} /> Remove link
+              </button>
+              {formats.linkHref && (
+                <a className="btn sm ghost" href={formats.linkHref} target="_blank" rel="noopener noreferrer">
+                  <ExternalLink size={13} /> Open
+                </a>
+              )}
+            </>
+          )}
+        </div>
+        <div className="row">
+          <button
+            type="button"
+            className="btn sm"
+            onClick={() => {
+              setOpenMenu(null);
+              editorRef.current?.focus();
+            }}
+          >
+            Cancel
+          </button>
+          <button type="submit" className="btn primary sm">
+            Apply link
+          </button>
+        </div>
+      </div>
+    </form>
+  );
+
+  const compactToolbarNode = (
+    <div
+      className={`rte-compact-dock ${compactToolbarVisible ? 'is-open' : ''} dock-${effectiveDock}`}
+      ref={toolbarRef}
+      aria-hidden={!compactToolbarVisible}
+      data-testid="rte-compact-toolbar"
+    >
+      <div className="rte-compact-dock-inner">
+        <div className="rte-toolbar rte-toolbar-compact" role="toolbar" aria-label="Formatting toolbar">
+          <div className="rte-group" role="group" aria-label="Text formatting">
+            <ToolBtn label="Bold" command="bold" isMac={isMac} active={formats.bold} tipAlign="left" onClick={() => runCommand('bold')}>
+              <Bold size={14} />
             </ToolBtn>
-            <ToolBtn
-              label="Redo"
-              command="redo"
-              isMac={isMac}
-              disabled={!canRedo(history)}
-              tipAlign="left"
-              onClick={() => runCommand('redo')}
-            >
-              <Redo2 size={15} />
+            <ToolBtn label="Italic" command="italic" isMac={isMac} active={formats.italic} onClick={() => runCommand('italic')}>
+              <Italic size={14} />
+            </ToolBtn>
+            <ToolBtn label="Underline" command="underline" isMac={isMac} active={formats.underline} onClick={() => runCommand('underline')}>
+              <Underline size={14} />
             </ToolBtn>
           </div>
 
-          <span className="rte-sep" aria-hidden="true" />
+          <span className="rte-sep sm" aria-hidden="true" />
 
-          {/* Group 2: Text Hierarchy */}
-          <div className="rte-group" role="group" aria-label="Text hierarchy">
+          <div className="rte-group" role="group" aria-label="Lists">
+            <ToolBtn label="Bulleted list" command="bulletList" isMac={isMac} active={formats.bulletList} onClick={() => runCommand('bulletList')}>
+              <List size={14} />
+            </ToolBtn>
+            {compactTier === 'compact-full' && (
+              <ToolBtn label="Numbered list" command="orderedList" isMac={isMac} active={formats.orderedList} onClick={() => runCommand('orderedList')}>
+                <ListOrdered size={14} />
+              </ToolBtn>
+            )}
+          </div>
+
+          <span className="rte-sep sm" aria-hidden="true" />
+
+          <div className="rte-group" role="group" aria-label="Utilities">
+            <ToolBtn
+              label="Insert link"
+              command="link"
+              isMac={isMac}
+              active={!!formats.linkHref || openMenu === 'link'}
+              onClick={() => runCommand('link')}
+            >
+              <Link2 size={14} />
+            </ToolBtn>
+          </div>
+
+          {/* Overflow "..." menu for secondary formatting tools in Compact Mode */}
+          <span className="rte-tool-wrap">
+            <button
+              type="button"
+              className={`rte-btn ${openMenu === 'more' ? 'is-active' : ''}`}
+              aria-label="More formatting options"
+              aria-haspopup="menu"
+              aria-expanded={openMenu === 'more'}
+              data-testid="rte-overflow-btn"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                saveSelection();
+              }}
+              onClick={() => setOpenMenu((m) => (m === 'more' ? null : 'more'))}
+            >
+              <MoreHorizontal size={15} />
+            </button>
+            {openMenu !== 'more' && (
+              <span className="rte-tip align-right" role="tooltip" aria-hidden="true">
+                <span className="rte-tip-label">More formatting</span>
+              </span>
+            )}
+          </span>
+
+          {saveStatusLabel && (
+            <span className={`rte-save-status is-${saveStatus}`} aria-live="polite" data-testid="rte-save-status">
+              {saveStatus === 'saved' && <Check size={12} aria-hidden="true" />}
+              <span>{saveStatusLabel}</span>
+            </span>
+          )}
+        </div>
+
+        {openMenu === 'more' && (
+          <div className="rte-menu rte-more-menu rte-compact-more-menu" role="menu" aria-label="More formatting options" data-testid="rte-overflow-menu">
+            <div className="rte-menu-section">History & Formatting</div>
+            <div className="rte-more-row">
+              <button
+                type="button"
+                role="menuitem"
+                className="rte-btn"
+                disabled={!canUndo(history)}
+                aria-label={formatTooltip('Undo', 'undo', isMac)}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => { runCommand('undo'); setOpenMenu(null); }}
+              >
+                <Undo2 size={14} />
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                className="rte-btn"
+                disabled={!canRedo(history)}
+                aria-label={formatTooltip('Redo', 'redo', isMac)}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => { runCommand('redo'); setOpenMenu(null); }}
+              >
+                <Redo2 size={14} />
+              </button>
+              <span className="rte-sep sm" aria-hidden="true" />
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={formats.strikethrough}
+                className={`rte-btn ${formats.strikethrough ? 'is-active' : ''}`}
+                aria-label={formatTooltip('Strikethrough', 'strikethrough', isMac)}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => { runCommand('strikethrough'); setOpenMenu(null); }}
+              >
+                <Strikethrough size={14} />
+              </button>
+              {compactTier === 'compact-tight' && (
+                <button
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={formats.orderedList}
+                  className={`rte-btn ${formats.orderedList ? 'is-active' : ''}`}
+                  aria-label={formatTooltip('Numbered list', 'orderedList', isMac)}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => { runCommand('orderedList'); setOpenMenu(null); }}
+                >
+                  <ListOrdered size={14} />
+                </button>
+              )}
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={formats.checklist}
+                className={`rte-btn ${formats.checklist ? 'is-active' : ''}`}
+                aria-label={formatTooltip('Checklist', 'checklist', isMac)}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => { runCommand('checklist'); setOpenMenu(null); }}
+              >
+                <ListChecks size={14} />
+              </button>
+            </div>
+
+            <div className="rte-menu-section">Highlight</div>
+            <div className="rte-swatches rte-more-swatches">
+              {HIGHLIGHT_COLORS.slice(0, 5).map((c) => {
+                const selected = formats.highlightColor.toUpperCase() === c.value.toUpperCase();
+                return (
+                  <button
+                    key={c.name}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={selected}
+                    aria-label={`Highlight color: ${c.name}`}
+                    title={c.name}
+                    className={`rte-swatch rte-swatch-light ${!c.value ? 'is-reset' : ''} ${selected ? 'is-selected' : ''}`}
+                    style={c.value ? { background: c.value } : undefined}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => applyInlineStyle('backgroundColor', c.value)}
+                  >
+                    {selected && <Check size={12} />}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="rte-menu-section">Utilities</div>
+            <button
+              type="button"
+              role="menuitem"
+              className="rte-menu-item"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => { runCommand('clearFormatting'); setOpenMenu(null); }}
+            >
+              <RemoveFormatting size={14} />
+              <span>Clear formatting</span>
+              <kbd className="rte-menu-kbd">{formatShortcut('clearFormatting', isMac)}</kbd>
+            </button>
+          </div>
+        )}
+
+        {linkPopoverNode}
+      </div>
+    </div>
+  );
+
+  const fullToolbarNode = (
+    <div className="rte-toolbar-wrap" ref={toolbarRef}>
+      <div className="rte-toolbar" role="toolbar" aria-label="Rich text formatting">
+        {/* Group 1: History */}
+        <div className="rte-group" role="group" aria-label="History">
+          <ToolBtn
+            label="Undo"
+            command="undo"
+            isMac={isMac}
+            disabled={!canUndo(history)}
+            tipAlign="left"
+            onClick={() => runCommand('undo')}
+          >
+            <Undo2 size={15} />
+          </ToolBtn>
+          <ToolBtn
+            label="Redo"
+            command="redo"
+            isMac={isMac}
+            disabled={!canRedo(history)}
+            tipAlign="left"
+            onClick={() => runCommand('redo')}
+          >
+            <Redo2 size={15} />
+          </ToolBtn>
+        </div>
+
+        <span className="rte-sep" aria-hidden="true" />
+
+        {/* Group 2: Text Hierarchy */}
+        <div className="rte-group" role="group" aria-label="Text hierarchy">
+          <span className="rte-tool-wrap">
+            <button
+              type="button"
+              className={`rte-select-btn rte-style-btn ${openMenu === 'style' ? 'is-active' : ''}`}
+              aria-label="Text style"
+              aria-haspopup="menu"
+              aria-expanded={openMenu === 'style'}
+              onMouseDown={(e) => {
+                e.preventDefault();
+                saveSelection();
+              }}
+              onClick={() => setOpenMenu((m) => (m === 'style' ? null : 'style'))}
+            >
+              <span className="rte-style-text">{activeStyleLabel}</span>
+              <ChevronDown size={13} aria-hidden="true" />
+            </button>
+            {openMenu !== 'style' && (
+              <span className="rte-tip align-center" role="tooltip" aria-hidden="true">
+                <span className="rte-tip-label">Text styles</span>
+              </span>
+            )}
+            {openMenu === 'style' && (
+              <div className="rte-menu rte-style-menu" role="menu" aria-label="Text styles">
+                {BLOCK_STYLES.map((st) => (
+                  <button
+                    key={st.id}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={formats.block === st.id}
+                    className={`rte-menu-item ${formats.block === st.id ? 'is-selected' : ''}`}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => applyBlockStyle(st.id)}
+                  >
+                    <span className="rte-menu-check">{formats.block === st.id && <Check size={13} />}</span>
+                    <span className={`rte-preview-${st.id}`}>{st.label}</span>
+                    <kbd className="rte-menu-kbd">{formatShortcut(st.command, isMac)}</kbd>
+                  </button>
+                ))}
+              </div>
+            )}
+          </span>
+
+          {overflowTier !== 'minimal' && (
             <span className="rte-tool-wrap">
               <button
                 type="button"
-                className={`rte-select-btn rte-style-btn ${openMenu === 'style' ? 'is-active' : ''}`}
-                aria-label="Text style"
+                className={`rte-select-btn rte-size-btn num ${openMenu === 'size' ? 'is-active' : ''}`}
+                aria-label={`Font size (${formats.fontSize})`}
                 aria-haspopup="menu"
-                aria-expanded={openMenu === 'style'}
+                aria-expanded={openMenu === 'size'}
                 onMouseDown={(e) => {
                   e.preventDefault();
                   saveSelection();
                 }}
-                onClick={() => setOpenMenu((m) => (m === 'style' ? null : 'style'))}
+                onClick={() => setOpenMenu((m) => (m === 'size' ? null : 'size'))}
               >
-                <span className="rte-style-text">{activeStyleLabel}</span>
+                <span>{formats.fontSize}</span>
                 <ChevronDown size={13} aria-hidden="true" />
               </button>
-              {openMenu !== 'style' && (
+              {openMenu !== 'size' && (
                 <span className="rte-tip align-center" role="tooltip" aria-hidden="true">
-                  <span className="rte-tip-label">Text styles</span>
+                  <span className="rte-tip-label">Font size</span>
                 </span>
               )}
-              {openMenu === 'style' && (
-                <div className="rte-menu rte-style-menu" role="menu" aria-label="Text styles">
-                  {BLOCK_STYLES.map((st) => (
+              {openMenu === 'size' && (
+                <div className="rte-menu rte-size-menu" role="menu" aria-label="Font size">
+                  {FONT_SIZES.map((sz) => (
                     <button
-                      key={st.id}
+                      key={sz}
                       type="button"
                       role="menuitemradio"
-                      aria-checked={formats.block === st.id}
-                      className={`rte-menu-item ${formats.block === st.id ? 'is-selected' : ''}`}
+                      aria-checked={formats.fontSize === sz}
+                      className={`rte-menu-item num ${formats.fontSize === sz ? 'is-selected' : ''}`}
                       onMouseDown={(e) => e.preventDefault()}
-                      onClick={() => applyBlockStyle(st.id)}
+                      onClick={() => applyFontSize(sz)}
                     >
-                      <span className="rte-menu-check">{formats.block === st.id && <Check size={13} />}</span>
-                      <span className={`rte-preview-${st.id}`}>{st.label}</span>
-                      <kbd className="rte-menu-kbd">{formatShortcut(st.command, isMac)}</kbd>
+                      <span className="rte-menu-check">{formats.fontSize === sz && <Check size={13} />}</span>
+                      <span>{sz}</span>
                     </button>
                   ))}
                 </div>
               )}
             </span>
-
-            {overflowTier !== 'minimal' && (
-              <span className="rte-tool-wrap">
-                <button
-                  type="button"
-                  className={`rte-select-btn rte-size-btn num ${openMenu === 'size' ? 'is-active' : ''}`}
-                  aria-label={`Font size (${formats.fontSize})`}
-                  aria-haspopup="menu"
-                  aria-expanded={openMenu === 'size'}
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    saveSelection();
-                  }}
-                  onClick={() => setOpenMenu((m) => (m === 'size' ? null : 'size'))}
-                >
-                  <span>{formats.fontSize}</span>
-                  <ChevronDown size={13} aria-hidden="true" />
-                </button>
-                {openMenu !== 'size' && (
-                  <span className="rte-tip align-center" role="tooltip" aria-hidden="true">
-                    <span className="rte-tip-label">Font size</span>
-                  </span>
-                )}
-                {openMenu === 'size' && (
-                  <div className="rte-menu rte-size-menu" role="menu" aria-label="Font size">
-                    {FONT_SIZES.map((sz) => (
-                      <button
-                        key={sz}
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={formats.fontSize === sz}
-                        className={`rte-menu-item num ${formats.fontSize === sz ? 'is-selected' : ''}`}
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => applyFontSize(sz)}
-                      >
-                        <span className="rte-menu-check">{formats.fontSize === sz && <Check size={13} />}</span>
-                        <span>{sz}</span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </span>
-            )}
-          </div>
-
-          <span className="rte-sep" aria-hidden="true" />
-
-          {/* Group 3: Inline Text Formatting */}
-          <div className="rte-group" role="group" aria-label="Text formatting">
-            <ToolBtn label="Bold" command="bold" isMac={isMac} active={formats.bold} onClick={() => runCommand('bold')}>
-              <Bold size={15} />
-            </ToolBtn>
-            <ToolBtn label="Italic" command="italic" isMac={isMac} active={formats.italic} onClick={() => runCommand('italic')}>
-              <Italic size={15} />
-            </ToolBtn>
-            <ToolBtn label="Underline" command="underline" isMac={isMac} active={formats.underline} onClick={() => runCommand('underline')}>
-              <Underline size={15} />
-            </ToolBtn>
-            {overflowTier !== 'minimal' && (
-              <ToolBtn
-                label="Strikethrough"
-                command="strikethrough"
-                isMac={isMac}
-                active={formats.strikethrough}
-                onClick={() => runCommand('strikethrough')}
-              >
-                <Strikethrough size={15} />
-              </ToolBtn>
-            )}
-
-            {/* Text Color */}
-            <span className="rte-tool-wrap">
-              <button
-                type="button"
-                className={`rte-btn rte-color-btn ${openMenu === 'textColor' || formats.textColor ? 'is-active' : ''}`}
-                aria-label="Text color"
-                aria-haspopup="menu"
-                aria-expanded={openMenu === 'textColor'}
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  saveSelection();
-                }}
-                onClick={() => setOpenMenu((m) => (m === 'textColor' ? null : 'textColor'))}
-              >
-                <Baseline size={15} />
-                <span
-                  className="rte-color-bar"
-                  style={{ background: formats.textColor || 'var(--text)' }}
-                  aria-hidden="true"
-                />
-              </button>
-              {openMenu !== 'textColor' && (
-                <span className="rte-tip align-center" role="tooltip" aria-hidden="true">
-                  <span className="rte-tip-label">Text color</span>
-                </span>
-              )}
-              {openMenu === 'textColor' && (
-                <div className="rte-menu rte-swatch-menu" role="menu" aria-label="Text color palette">
-                  <div className="rte-menu-title">Text color</div>
-                  <div className="rte-swatches">
-                    {TEXT_COLORS.map((c) => {
-                      const selected = formats.textColor.toUpperCase() === c.value.toUpperCase();
-                      return (
-                        <button
-                          key={c.name}
-                          type="button"
-                          role="menuitemradio"
-                          aria-checked={selected}
-                          aria-label={`Text color: ${c.name}`}
-                          title={c.name}
-                          className={`rte-swatch ${!c.value ? 'is-reset' : ''} ${selected ? 'is-selected' : ''}`}
-                          style={c.value ? { background: c.value } : undefined}
-                          onMouseDown={(e) => e.preventDefault()}
-                          onClick={() => applyInlineStyle('color', c.value)}
-                        >
-                          {selected && <Check size={12} />}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-            </span>
-
-            {/* Highlight Color */}
-            <span className="rte-tool-wrap">
-              <button
-                type="button"
-                className={`rte-btn rte-color-btn ${openMenu === 'highlightColor' || formats.highlightColor ? 'is-active' : ''}`}
-                aria-label="Highlight color"
-                aria-haspopup="menu"
-                aria-expanded={openMenu === 'highlightColor'}
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  saveSelection();
-                }}
-                onClick={() => setOpenMenu((m) => (m === 'highlightColor' ? null : 'highlightColor'))}
-              >
-                <Highlighter size={15} />
-                <span
-                  className="rte-color-bar"
-                  style={{ background: formats.highlightColor || '#FEF08A' }}
-                  aria-hidden="true"
-                />
-              </button>
-              {openMenu !== 'highlightColor' && (
-                <span className="rte-tip align-center" role="tooltip" aria-hidden="true">
-                  <span className="rte-tip-label">Highlight color</span>
-                </span>
-              )}
-              {openMenu === 'highlightColor' && (
-                <div className="rte-menu rte-swatch-menu" role="menu" aria-label="Highlight color palette">
-                  <div className="rte-menu-title">Highlight color</div>
-                  <div className="rte-swatches">
-                    {HIGHLIGHT_COLORS.map((c) => {
-                      const selected = formats.highlightColor.toUpperCase() === c.value.toUpperCase();
-                      return (
-                        <button
-                          key={c.name}
-                          type="button"
-                          role="menuitemradio"
-                          aria-checked={selected}
-                          aria-label={`Highlight color: ${c.name}`}
-                          title={c.name}
-                          className={`rte-swatch rte-swatch-light ${!c.value ? 'is-reset' : ''} ${selected ? 'is-selected' : ''}`}
-                          style={c.value ? { background: c.value } : undefined}
-                          onMouseDown={(e) => e.preventDefault()}
-                          onClick={() => applyInlineStyle('backgroundColor', c.value)}
-                        >
-                          {selected && <Check size={12} />}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-            </span>
-          </div>
-
-          {/* Group 4: Structure & Layout (lists inline on compact & full; align/indent inline on full) */}
-          {overflowTier !== 'minimal' && (
-            <>
-              <span className="rte-sep" aria-hidden="true" />
-              <div className="rte-group" role="group" aria-label="Lists">
-                <ToolBtn
-                  label="Bulleted list"
-                  command="bulletList"
-                  isMac={isMac}
-                  active={formats.bulletList}
-                  onClick={() => runCommand('bulletList')}
-                >
-                  <List size={15} />
-                </ToolBtn>
-                <ToolBtn
-                  label="Numbered list"
-                  command="orderedList"
-                  isMac={isMac}
-                  active={formats.orderedList}
-                  onClick={() => runCommand('orderedList')}
-                >
-                  <ListOrdered size={15} />
-                </ToolBtn>
-                <ToolBtn
-                  label="Checklist"
-                  command="checklist"
-                  isMac={isMac}
-                  active={formats.checklist}
-                  onClick={() => runCommand('checklist')}
-                >
-                  <ListChecks size={15} />
-                </ToolBtn>
-              </div>
-            </>
-          )}
-
-          {overflowTier === 'full' && (
-            <>
-              <span className="rte-sep" aria-hidden="true" />
-              <div className="rte-group" role="group" aria-label="Alignment and indentation">
-                <span className="rte-tool-wrap">
-                  <button
-                    type="button"
-                    className={`rte-select-btn rte-align-btn ${openMenu === 'align' || formats.align !== 'left' ? 'is-active' : ''}`}
-                    aria-label={`Text alignment (${formats.align})`}
-                    aria-haspopup="menu"
-                    aria-expanded={openMenu === 'align'}
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      saveSelection();
-                    }}
-                    onClick={() => setOpenMenu((m) => (m === 'align' ? null : 'align'))}
-                  >
-                    {formats.align === 'center' ? <AlignCenter size={15} /> : formats.align === 'right' ? <AlignRight size={15} /> : <AlignLeft size={15} />}
-                    <ChevronDown size={12} aria-hidden="true" />
-                  </button>
-                  {openMenu !== 'align' && (
-                    <span className="rte-tip align-center" role="tooltip" aria-hidden="true">
-                      <span className="rte-tip-label">Alignment</span>
-                    </span>
-                  )}
-                  {openMenu === 'align' && (
-                    <div className="rte-menu rte-align-menu" role="menu" aria-label="Text alignment">
-                      <button
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={formats.align === 'left'}
-                        className={`rte-menu-item ${formats.align === 'left' ? 'is-selected' : ''}`}
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => { runCommand('alignLeft'); setOpenMenu(null); }}
-                      >
-                        <AlignLeft size={14} />
-                        <span>Align left</span>
-                        <kbd className="rte-menu-kbd">{formatShortcut('alignLeft', isMac)}</kbd>
-                      </button>
-                      <button
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={formats.align === 'center'}
-                        className={`rte-menu-item ${formats.align === 'center' ? 'is-selected' : ''}`}
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => { runCommand('alignCenter'); setOpenMenu(null); }}
-                      >
-                        <AlignCenter size={14} />
-                        <span>Align center</span>
-                        <kbd className="rte-menu-kbd">{formatShortcut('alignCenter', isMac)}</kbd>
-                      </button>
-                      <button
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={formats.align === 'right'}
-                        className={`rte-menu-item ${formats.align === 'right' ? 'is-selected' : ''}`}
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => { runCommand('alignRight'); setOpenMenu(null); }}
-                      >
-                        <AlignRight size={14} />
-                        <span>Align right</span>
-                        <kbd className="rte-menu-kbd">{formatShortcut('alignRight', isMac)}</kbd>
-                      </button>
-                    </div>
-                  )}
-                </span>
-                <ToolBtn
-                  label="Decrease indent"
-                  command="outdent"
-                  isMac={isMac}
-                  onClick={() => runCommand('outdent')}
-                >
-                  <IndentDecrease size={15} />
-                </ToolBtn>
-                <ToolBtn
-                  label="Increase indent"
-                  command="indent"
-                  isMac={isMac}
-                  onClick={() => runCommand('indent')}
-                >
-                  <IndentIncrease size={15} />
-                </ToolBtn>
-              </div>
-
-              <span className="rte-sep" aria-hidden="true" />
-
-              {/* Group 5: Utilities */}
-              <div className="rte-group" role="group" aria-label="Utilities">
-                <ToolBtn
-                  label="Insert link"
-                  command="link"
-                  isMac={isMac}
-                  active={!!formats.linkHref || openMenu === 'link'}
-                  tipAlign="right"
-                  onClick={() => runCommand('link')}
-                >
-                  <Link2 size={15} />
-                </ToolBtn>
-                <ToolBtn
-                  label="Clear formatting"
-                  command="clearFormatting"
-                  isMac={isMac}
-                  tipAlign="right"
-                  onClick={() => runCommand('clearFormatting')}
-                >
-                  <RemoveFormatting size={15} />
-                </ToolBtn>
-              </div>
-            </>
-          )}
-
-          {/* Compact Overflow "..." Menu for smaller viewports / narrow panes */}
-          {showOverflowBtn && (
-            <>
-              <span className="rte-sep" aria-hidden="true" />
-              <span className="rte-tool-wrap rte-overflow-wrap">
-                <button
-                  type="button"
-                  className={`rte-btn ${openMenu === 'more' ? 'is-active' : ''}`}
-                  aria-label="More formatting options"
-                  aria-haspopup="menu"
-                  aria-expanded={openMenu === 'more'}
-                  data-testid="rte-overflow-btn"
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    saveSelection();
-                  }}
-                  onClick={() => setOpenMenu((m) => (m === 'more' ? null : 'more'))}
-                >
-                  <MoreHorizontal size={16} />
-                </button>
-                {openMenu !== 'more' && (
-                  <span className="rte-tip align-right" role="tooltip" aria-hidden="true">
-                    <span className="rte-tip-label">More formatting</span>
-                  </span>
-                )}
-                {openMenu === 'more' && (
-                  <div className="rte-menu rte-more-menu" role="menu" aria-label="More formatting options" data-testid="rte-overflow-menu">
-                    {overflowTier === 'minimal' && (
-                      <>
-                        <div className="rte-menu-section">Text & Lists</div>
-                        <div className="rte-more-row">
-                          <label className="rte-more-size">
-                            <span className="small muted">Size</span>
-                            <select
-                              className="input select sm"
-                              aria-label="Font size"
-                              value={formats.fontSize}
-                              onChange={(e) => applyFontSize(Number(e.target.value))}
-                            >
-                              {FONT_SIZES.map((sz) => (
-                                <option key={sz} value={sz}>{sz}px</option>
-                              ))}
-                            </select>
-                          </label>
-                          <button
-                            type="button"
-                            role="menuitemcheckbox"
-                            aria-checked={formats.strikethrough}
-                            className={`rte-btn ${formats.strikethrough ? 'is-active' : ''}`}
-                            aria-label={formatTooltip('Strikethrough', 'strikethrough', isMac)}
-                            onMouseDown={(e) => e.preventDefault()}
-                            onClick={() => { runCommand('strikethrough'); setOpenMenu(null); }}
-                          >
-                            <Strikethrough size={15} />
-                          </button>
-                        </div>
-                        <div className="rte-more-row">
-                          <button
-                            type="button"
-                            role="menuitemcheckbox"
-                            aria-checked={formats.bulletList}
-                            className={`rte-btn ${formats.bulletList ? 'is-active' : ''}`}
-                            aria-label={formatTooltip('Bulleted list', 'bulletList', isMac)}
-                            onMouseDown={(e) => e.preventDefault()}
-                            onClick={() => { runCommand('bulletList'); setOpenMenu(null); }}
-                          >
-                            <List size={15} />
-                          </button>
-                          <button
-                            type="button"
-                            role="menuitemcheckbox"
-                            aria-checked={formats.orderedList}
-                            className={`rte-btn ${formats.orderedList ? 'is-active' : ''}`}
-                            aria-label={formatTooltip('Numbered list', 'orderedList', isMac)}
-                            onMouseDown={(e) => e.preventDefault()}
-                            onClick={() => { runCommand('orderedList'); setOpenMenu(null); }}
-                          >
-                            <ListOrdered size={15} />
-                          </button>
-                          <button
-                            type="button"
-                            role="menuitemcheckbox"
-                            aria-checked={formats.checklist}
-                            className={`rte-btn ${formats.checklist ? 'is-active' : ''}`}
-                            aria-label={formatTooltip('Checklist', 'checklist', isMac)}
-                            onMouseDown={(e) => e.preventDefault()}
-                            onClick={() => { runCommand('checklist'); setOpenMenu(null); }}
-                          >
-                            <ListChecks size={15} />
-                          </button>
-                        </div>
-                      </>
-                    )}
-
-                    <div className="rte-menu-section">Alignment & Indent</div>
-                    <div className="rte-more-row">
-                      <button
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={formats.align === 'left'}
-                        className={`rte-btn ${formats.align === 'left' ? 'is-active' : ''}`}
-                        aria-label={formatTooltip('Align left', 'alignLeft', isMac)}
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => { runCommand('alignLeft'); setOpenMenu(null); }}
-                      >
-                        <AlignLeft size={15} />
-                      </button>
-                      <button
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={formats.align === 'center'}
-                        className={`rte-btn ${formats.align === 'center' ? 'is-active' : ''}`}
-                        aria-label={formatTooltip('Align center', 'alignCenter', isMac)}
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => { runCommand('alignCenter'); setOpenMenu(null); }}
-                      >
-                        <AlignCenter size={15} />
-                      </button>
-                      <button
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={formats.align === 'right'}
-                        className={`rte-btn ${formats.align === 'right' ? 'is-active' : ''}`}
-                        aria-label={formatTooltip('Align right', 'alignRight', isMac)}
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => { runCommand('alignRight'); setOpenMenu(null); }}
-                      >
-                        <AlignRight size={15} />
-                      </button>
-                      <span className="rte-sep sm" aria-hidden="true" />
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className="rte-btn"
-                        aria-label={formatTooltip('Decrease indent', 'outdent', isMac)}
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => { runCommand('outdent'); setOpenMenu(null); }}
-                      >
-                        <IndentDecrease size={15} />
-                      </button>
-                      <button
-                        type="button"
-                        role="menuitem"
-                        className="rte-btn"
-                        aria-label={formatTooltip('Increase indent', 'indent', isMac)}
-                        onMouseDown={(e) => e.preventDefault()}
-                        onClick={() => { runCommand('indent'); setOpenMenu(null); }}
-                      >
-                        <IndentIncrease size={15} />
-                      </button>
-                    </div>
-
-                    <div className="rte-menu-section">Utilities</div>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className={`rte-menu-item ${formats.linkHref ? 'is-selected' : ''}`}
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={() => openLinkDialog()}
-                    >
-                      <Link2 size={14} />
-                      <span>Insert link</span>
-                      <kbd className="rte-menu-kbd">{formatShortcut('link', isMac)}</kbd>
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      className="rte-menu-item"
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={() => { runCommand('clearFormatting'); setOpenMenu(null); }}
-                    >
-                      <RemoveFormatting size={14} />
-                      <span>Clear formatting</span>
-                      <kbd className="rte-menu-kbd">{formatShortcut('clearFormatting', isMac)}</kbd>
-                    </button>
-                  </div>
-                )}
-              </span>
-            </>
           )}
         </div>
 
-        {/* Inline Insert/Edit Link Popover */}
-        {openMenu === 'link' && (
-          <form className="rte-link-popover" onSubmit={submitLink} role="dialog" aria-label="Insert link" data-testid="rte-link-popover">
-            <div className="rte-link-fields">
-              <label className="field">
-                <span>Text</span>
-                <input
-                  id="rte-link-text"
-                  className="input"
-                  value={linkText}
-                  onChange={(e) => setLinkText(e.target.value)}
-                  placeholder="Link text"
-                />
-              </label>
-              <label className="field">
-                <span>URL</span>
-                <input
-                  id="rte-link-url"
-                  className="input"
-                  autoFocus
-                  value={linkUrl}
-                  onChange={(e) => {
-                    setLinkUrl(e.target.value);
-                    if (linkError) setLinkError('');
-                  }}
-                  placeholder="https://example.com"
-                />
-              </label>
-            </div>
-            {linkError && <p className="err small">{linkError}</p>}
-            <div className="row between wrap">
-              <div className="row">
-                {editingAnchor && (
-                  <>
-                    <button type="button" className="btn sm danger-text" onClick={removeLink}>
-                      <Unlink size={13} /> Remove link
-                    </button>
-                    {formats.linkHref && (
-                      <a className="btn sm ghost" href={formats.linkHref} target="_blank" rel="noopener noreferrer">
-                        <ExternalLink size={13} /> Open
-                      </a>
-                    )}
-                  </>
-                )}
+        <span className="rte-sep" aria-hidden="true" />
+
+        {/* Group 3: Inline Text Formatting */}
+        <div className="rte-group" role="group" aria-label="Text formatting">
+          <ToolBtn label="Bold" command="bold" isMac={isMac} active={formats.bold} onClick={() => runCommand('bold')}>
+            <Bold size={15} />
+          </ToolBtn>
+          <ToolBtn label="Italic" command="italic" isMac={isMac} active={formats.italic} onClick={() => runCommand('italic')}>
+            <Italic size={15} />
+          </ToolBtn>
+          <ToolBtn label="Underline" command="underline" isMac={isMac} active={formats.underline} onClick={() => runCommand('underline')}>
+            <Underline size={15} />
+          </ToolBtn>
+          {overflowTier !== 'minimal' && (
+            <ToolBtn
+              label="Strikethrough"
+              command="strikethrough"
+              isMac={isMac}
+              active={formats.strikethrough}
+              onClick={() => runCommand('strikethrough')}
+            >
+              <Strikethrough size={15} />
+            </ToolBtn>
+          )}
+
+          {/* Text Color */}
+          <span className="rte-tool-wrap">
+            <button
+              type="button"
+              className={`rte-btn rte-color-btn ${openMenu === 'textColor' || formats.textColor ? 'is-active' : ''}`}
+              aria-label="Text color"
+              aria-haspopup="menu"
+              aria-expanded={openMenu === 'textColor'}
+              onMouseDown={(e) => {
+                e.preventDefault();
+                saveSelection();
+              }}
+              onClick={() => setOpenMenu((m) => (m === 'textColor' ? null : 'textColor'))}
+            >
+              <Baseline size={15} />
+              <span
+                className="rte-color-bar"
+                style={{ background: formats.textColor || 'var(--text)' }}
+                aria-hidden="true"
+              />
+            </button>
+            {openMenu !== 'textColor' && (
+              <span className="rte-tip align-center" role="tooltip" aria-hidden="true">
+                <span className="rte-tip-label">Text color</span>
+              </span>
+            )}
+            {openMenu === 'textColor' && (
+              <div className="rte-menu rte-swatch-menu" role="menu" aria-label="Text color palette">
+                <div className="rte-menu-title">Text color</div>
+                <div className="rte-swatches">
+                  {TEXT_COLORS.map((c) => {
+                    const selected = formats.textColor.toUpperCase() === c.value.toUpperCase();
+                    return (
+                      <button
+                        key={c.name}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={selected}
+                        aria-label={`Text color: ${c.name}`}
+                        title={c.name}
+                        className={`rte-swatch ${!c.value ? 'is-reset' : ''} ${selected ? 'is-selected' : ''}`}
+                        style={c.value ? { background: c.value } : undefined}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => applyInlineStyle('color', c.value)}
+                      >
+                        {selected && <Check size={12} />}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-              <div className="row">
+            )}
+          </span>
+
+          {/* Highlight Color */}
+          <span className="rte-tool-wrap">
+            <button
+              type="button"
+              className={`rte-btn rte-color-btn ${openMenu === 'highlightColor' || formats.highlightColor ? 'is-active' : ''}`}
+              aria-label="Highlight color"
+              aria-haspopup="menu"
+              aria-expanded={openMenu === 'highlightColor'}
+              onMouseDown={(e) => {
+                e.preventDefault();
+                saveSelection();
+              }}
+              onClick={() => setOpenMenu((m) => (m === 'highlightColor' ? null : 'highlightColor'))}
+            >
+              <Highlighter size={15} />
+              <span
+                className="rte-color-bar"
+                style={{ background: formats.highlightColor || '#FEF08A' }}
+                aria-hidden="true"
+              />
+            </button>
+            {openMenu !== 'highlightColor' && (
+              <span className="rte-tip align-center" role="tooltip" aria-hidden="true">
+                <span className="rte-tip-label">Highlight color</span>
+              </span>
+            )}
+            {openMenu === 'highlightColor' && (
+              <div className="rte-menu rte-swatch-menu" role="menu" aria-label="Highlight color palette">
+                <div className="rte-menu-title">Highlight color</div>
+                <div className="rte-swatches">
+                  {HIGHLIGHT_COLORS.map((c) => {
+                    const selected = formats.highlightColor.toUpperCase() === c.value.toUpperCase();
+                    return (
+                      <button
+                        key={c.name}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={selected}
+                        aria-label={`Highlight color: ${c.name}`}
+                        title={c.name}
+                        className={`rte-swatch rte-swatch-light ${!c.value ? 'is-reset' : ''} ${selected ? 'is-selected' : ''}`}
+                        style={c.value ? { background: c.value } : undefined}
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => applyInlineStyle('backgroundColor', c.value)}
+                      >
+                        {selected && <Check size={12} />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </span>
+        </div>
+
+        {/* Group 4: Structure & Layout (lists inline on compact & full; align/indent inline on full) */}
+        {overflowTier !== 'minimal' && (
+          <>
+            <span className="rte-sep" aria-hidden="true" />
+            <div className="rte-group" role="group" aria-label="Lists">
+              <ToolBtn
+                label="Bulleted list"
+                command="bulletList"
+                isMac={isMac}
+                active={formats.bulletList}
+                onClick={() => runCommand('bulletList')}
+              >
+                <List size={15} />
+              </ToolBtn>
+              <ToolBtn
+                label="Numbered list"
+                command="orderedList"
+                isMac={isMac}
+                active={formats.orderedList}
+                onClick={() => runCommand('orderedList')}
+              >
+                <ListOrdered size={15} />
+              </ToolBtn>
+              <ToolBtn
+                label="Checklist"
+                command="checklist"
+                isMac={isMac}
+                active={formats.checklist}
+                onClick={() => runCommand('checklist')}
+              >
+                <ListChecks size={15} />
+              </ToolBtn>
+            </div>
+          </>
+        )}
+
+        {overflowTier === 'full' && (
+          <>
+            <span className="rte-sep" aria-hidden="true" />
+            <div className="rte-group" role="group" aria-label="Alignment and indentation">
+              <span className="rte-tool-wrap">
                 <button
                   type="button"
-                  className="btn sm"
-                  onClick={() => {
-                    setOpenMenu(null);
-                    editorRef.current?.focus();
+                  className={`rte-select-btn rte-align-btn ${openMenu === 'align' || formats.align !== 'left' ? 'is-active' : ''}`}
+                  aria-label={`Text alignment (${formats.align})`}
+                  aria-haspopup="menu"
+                  aria-expanded={openMenu === 'align'}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    saveSelection();
                   }}
+                  onClick={() => setOpenMenu((m) => (m === 'align' ? null : 'align'))}
                 >
-                  Cancel
+                  {formats.align === 'center' ? <AlignCenter size={15} /> : formats.align === 'right' ? <AlignRight size={15} /> : <AlignLeft size={15} />}
+                  <ChevronDown size={12} aria-hidden="true" />
                 </button>
-                <button type="submit" className="btn primary sm">
-                  Apply link
-                </button>
-              </div>
+                {openMenu !== 'align' && (
+                  <span className="rte-tip align-center" role="tooltip" aria-hidden="true">
+                    <span className="rte-tip-label">Alignment</span>
+                  </span>
+                )}
+                {openMenu === 'align' && (
+                  <div className="rte-menu rte-align-menu" role="menu" aria-label="Text alignment">
+                    <button
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={formats.align === 'left'}
+                      className={`rte-menu-item ${formats.align === 'left' ? 'is-selected' : ''}`}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => { runCommand('alignLeft'); setOpenMenu(null); }}
+                    >
+                      <AlignLeft size={14} />
+                      <span>Align left</span>
+                      <kbd className="rte-menu-kbd">{formatShortcut('alignLeft', isMac)}</kbd>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={formats.align === 'center'}
+                      className={`rte-menu-item ${formats.align === 'center' ? 'is-selected' : ''}`}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => { runCommand('alignCenter'); setOpenMenu(null); }}
+                    >
+                      <AlignCenter size={14} />
+                      <span>Align center</span>
+                      <kbd className="rte-menu-kbd">{formatShortcut('alignCenter', isMac)}</kbd>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={formats.align === 'right'}
+                      className={`rte-menu-item ${formats.align === 'right' ? 'is-selected' : ''}`}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => { runCommand('alignRight'); setOpenMenu(null); }}
+                    >
+                      <AlignRight size={14} />
+                      <span>Align right</span>
+                      <kbd className="rte-menu-kbd">{formatShortcut('alignRight', isMac)}</kbd>
+                    </button>
+                  </div>
+                )}
+              </span>
+              <ToolBtn
+                label="Decrease indent"
+                command="outdent"
+                isMac={isMac}
+                onClick={() => runCommand('outdent')}
+              >
+                <IndentDecrease size={15} />
+              </ToolBtn>
+              <ToolBtn
+                label="Increase indent"
+                command="indent"
+                isMac={isMac}
+                onClick={() => runCommand('indent')}
+              >
+                <IndentIncrease size={15} />
+              </ToolBtn>
             </div>
-          </form>
+
+            <span className="rte-sep" aria-hidden="true" />
+
+            {/* Group 5: Utilities */}
+            <div className="rte-group" role="group" aria-label="Utilities">
+              <ToolBtn
+                label="Insert link"
+                command="link"
+                isMac={isMac}
+                active={!!formats.linkHref || openMenu === 'link'}
+                tipAlign="right"
+                onClick={() => runCommand('link')}
+              >
+                <Link2 size={15} />
+              </ToolBtn>
+              <ToolBtn
+                label="Clear formatting"
+                command="clearFormatting"
+                isMac={isMac}
+                tipAlign="right"
+                onClick={() => runCommand('clearFormatting')}
+              >
+                <RemoveFormatting size={15} />
+              </ToolBtn>
+            </div>
+          </>
+        )}
+
+        {/* Compact Overflow "..." Menu for smaller viewports / narrow panes */}
+        {showOverflowBtn && (
+          <>
+            <span className="rte-sep" aria-hidden="true" />
+            <span className="rte-tool-wrap rte-overflow-wrap">
+              <button
+                type="button"
+                className={`rte-btn ${openMenu === 'more' ? 'is-active' : ''}`}
+                aria-label="More formatting options"
+                aria-haspopup="menu"
+                aria-expanded={openMenu === 'more'}
+                data-testid="rte-overflow-btn"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  saveSelection();
+                }}
+                onClick={() => setOpenMenu((m) => (m === 'more' ? null : 'more'))}
+              >
+                <MoreHorizontal size={16} />
+              </button>
+              {openMenu !== 'more' && (
+                <span className="rte-tip align-right" role="tooltip" aria-hidden="true">
+                  <span className="rte-tip-label">More formatting</span>
+                </span>
+              )}
+              {openMenu === 'more' && (
+                <div className="rte-menu rte-more-menu" role="menu" aria-label="More formatting options" data-testid="rte-overflow-menu">
+                  {overflowTier === 'minimal' && (
+                    <>
+                      <div className="rte-menu-section">Text & Lists</div>
+                      <div className="rte-more-row">
+                        <label className="rte-more-size">
+                          <span className="small muted">Size</span>
+                          <select
+                            className="input select sm"
+                            aria-label="Font size"
+                            value={formats.fontSize}
+                            onChange={(e) => applyFontSize(Number(e.target.value))}
+                          >
+                            {FONT_SIZES.map((sz) => (
+                              <option key={sz} value={sz}>{sz}px</option>
+                            ))}
+                          </select>
+                        </label>
+                        <button
+                          type="button"
+                          role="menuitemcheckbox"
+                          aria-checked={formats.strikethrough}
+                          className={`rte-btn ${formats.strikethrough ? 'is-active' : ''}`}
+                          aria-label={formatTooltip('Strikethrough', 'strikethrough', isMac)}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => { runCommand('strikethrough'); setOpenMenu(null); }}
+                        >
+                          <Strikethrough size={15} />
+                        </button>
+                      </div>
+                      <div className="rte-more-row">
+                        <button
+                          type="button"
+                          role="menuitemcheckbox"
+                          aria-checked={formats.bulletList}
+                          className={`rte-btn ${formats.bulletList ? 'is-active' : ''}`}
+                          aria-label={formatTooltip('Bulleted list', 'bulletList', isMac)}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => { runCommand('bulletList'); setOpenMenu(null); }}
+                        >
+                          <List size={15} />
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitemcheckbox"
+                          aria-checked={formats.orderedList}
+                          className={`rte-btn ${formats.orderedList ? 'is-active' : ''}`}
+                          aria-label={formatTooltip('Numbered list', 'orderedList', isMac)}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => { runCommand('orderedList'); setOpenMenu(null); }}
+                        >
+                          <ListOrdered size={15} />
+                        </button>
+                        <button
+                          type="button"
+                          role="menuitemcheckbox"
+                          aria-checked={formats.checklist}
+                          className={`rte-btn ${formats.checklist ? 'is-active' : ''}`}
+                          aria-label={formatTooltip('Checklist', 'checklist', isMac)}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() => { runCommand('checklist'); setOpenMenu(null); }}
+                        >
+                          <ListChecks size={15} />
+                        </button>
+                      </div>
+                    </>
+                  )}
+
+                  <div className="rte-menu-section">Alignment & Indent</div>
+                  <div className="rte-more-row">
+                    <button
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={formats.align === 'left'}
+                      className={`rte-btn ${formats.align === 'left' ? 'is-active' : ''}`}
+                      aria-label={formatTooltip('Align left', 'alignLeft', isMac)}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => { runCommand('alignLeft'); setOpenMenu(null); }}
+                    >
+                      <AlignLeft size={15} />
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={formats.align === 'center'}
+                      className={`rte-btn ${formats.align === 'center' ? 'is-active' : ''}`}
+                      aria-label={formatTooltip('Align center', 'alignCenter', isMac)}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => { runCommand('alignCenter'); setOpenMenu(null); }}
+                    >
+                      <AlignCenter size={15} />
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitemradio"
+                      aria-checked={formats.align === 'right'}
+                      className={`rte-btn ${formats.align === 'right' ? 'is-active' : ''}`}
+                      aria-label={formatTooltip('Align right', 'alignRight', isMac)}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => { runCommand('alignRight'); setOpenMenu(null); }}
+                    >
+                      <AlignRight size={15} />
+                    </button>
+                    <span className="rte-sep sm" aria-hidden="true" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="rte-btn"
+                      aria-label={formatTooltip('Decrease indent', 'outdent', isMac)}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => { runCommand('outdent'); setOpenMenu(null); }}
+                    >
+                      <IndentDecrease size={15} />
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="rte-btn"
+                      aria-label={formatTooltip('Increase indent', 'indent', isMac)}
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => { runCommand('indent'); setOpenMenu(null); }}
+                    >
+                      <IndentIncrease size={15} />
+                    </button>
+                  </div>
+
+                  <div className="rte-menu-section">Utilities</div>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className={`rte-menu-item ${formats.linkHref ? 'is-selected' : ''}`}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => openLinkDialog()}
+                  >
+                    <Link2 size={14} />
+                    <span>Insert link</span>
+                    <kbd className="rte-menu-kbd">{formatShortcut('link', isMac)}</kbd>
+                  </button>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="rte-menu-item"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => { runCommand('clearFormatting'); setOpenMenu(null); }}
+                  >
+                    <RemoveFormatting size={14} />
+                    <span>Clear formatting</span>
+                    <kbd className="rte-menu-kbd">{formatShortcut('clearFormatting', isMac)}</kbd>
+                  </button>
+                </div>
+              )}
+            </span>
+          </>
         )}
       </div>
 
-      {/* Editable WYSIWYG Document Canvas */}
-      <div
-        ref={editorRef}
-        id="note-body"
-        className={`rte-canvas prose ${empty ? 'is-empty' : ''}`}
-        contentEditable
-        suppressContentEditableWarning
-        role="textbox"
-        aria-multiline="true"
-        aria-label="Note content"
-        data-placeholder={placeholder}
-        data-testid="rich-editor-canvas"
-        onInput={() => {
-          emitChange(false);
-          syncActiveFormats();
-        }}
-        onKeyDown={onEditorKeyDown}
-        onKeyUp={syncActiveFormats}
-        onMouseUp={syncActiveFormats}
-        onClick={onEditorClick}
-        onPaste={onPaste}
-      />
+      {linkPopoverNode}
+    </div>
+  );
+
+  const canvasNode = (
+    <div
+      ref={editorRef}
+      id={canvasId}
+      className={`rte-canvas prose ${isCompact ? 'rte-canvas-compact' : ''} ${empty ? 'is-empty' : ''}`}
+      style={minHeight ? { minHeight } : undefined}
+      contentEditable
+      suppressContentEditableWarning
+      role="textbox"
+      aria-multiline="true"
+      aria-label={ariaLabel}
+      data-placeholder={placeholder}
+      data-testid="rich-editor-canvas"
+      onInput={() => {
+        emitChange(false);
+        syncActiveFormats();
+      }}
+      onKeyDown={onEditorKeyDown}
+      onKeyUp={syncActiveFormats}
+      onMouseUp={syncActiveFormats}
+      onClick={onEditorClick}
+      onPaste={onPaste}
+    />
+  );
+
+  return (
+    <div
+      ref={rootRef}
+      className={`rte rte-${variant} ${bordered || isCompact ? 'rte-bordered' : ''} ${isFocused ? 'is-focused' : ''} dock-${effectiveDock} ${className}`.trim()}
+      data-rich-editor="true"
+      data-rte-variant={variant}
+      onFocus={handleRootFocus}
+      onBlur={handleRootBlur}
+    >
+      {!isCompact && fullToolbarNode}
+      {isCompact && effectiveDock === 'top' && compactToolbarNode}
+      {canvasNode}
+      {isCompact && effectiveDock === 'bottom' && compactToolbarNode}
+      {!isCompact && saveStatusLabel && (
+        <div className="rte-full-footer">
+          <span className={`rte-save-status is-${saveStatus}`} aria-live="polite" data-testid="rte-save-status">
+            {saveStatus === 'saved' && <Check size={12} aria-hidden="true" />}
+            <span>{saveStatusLabel}</span>
+          </span>
+        </div>
+      )}
     </div>
   );
 });

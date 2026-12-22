@@ -1,9 +1,12 @@
 import { useState } from 'react';
 import { Download, FileText } from 'lucide-react';
 import { all, get, patch, Doc } from '../store';
-import { Bar, Markdown, useApp } from '../lib';
+import { Bar, useApp, useDebounced } from '../lib';
 import { Records, Config, Field, Tabs } from '../records';
 import { dayKey } from '../model';
+import { RichTextEditor } from '../components/RichTextEditor';
+import { RichContent } from '../components/RichContent';
+import { toEditorHtml, type SaveStatus } from '../richText';
 
 const TABS: [string, string][] = [['projects', 'Projects'], ['teardowns', 'Product teardowns'], ['decisions', 'Decision journal']];
 export function Projects() {
@@ -81,7 +84,28 @@ function CaseStudy({ p }: { p: Doc }) {
   const app = useApp();
   const [mode, setMode] = useState<'read' | 'edit'>('read');
   const [text, setText] = useState(p.caseStudy || '');
-  const generate = () => { const t = buildCaseStudy(get('projects', p.id)!); setText(t); patch('projects', p.id, { caseStudy: t, updatedAt: Date.now() }); };
+  const [html, setHtml] = useState(() => toEditorHtml(p.caseStudyHtml, p.caseStudy));
+  const [genRev, setGenRev] = useState(0);
+  const [saveStatus, setSaveStatus] = useState<SaveStatus>(p.caseStudy ? 'saved' : 'idle');
+
+  const [saveCaseStudy] = useDebounced((nextHtml: string, nextText: string) => {
+    const cur = get('projects', p.id);
+    if (cur && (cur.caseStudy !== nextText || cur.caseStudyHtml !== nextHtml)) {
+      patch('projects', p.id, { caseStudy: nextText, caseStudyHtml: nextHtml, updatedAt: Date.now() });
+    }
+    setSaveStatus('saved');
+  }, 550);
+
+  const generate = () => {
+    const t = buildCaseStudy(get('projects', p.id)!);
+    const nextHtml = toEditorHtml(undefined, t);
+    setText(t);
+    setHtml(nextHtml);
+    setGenRev((n) => n + 1);
+    setSaveStatus('saved');
+    patch('projects', p.id, { caseStudy: t, caseStudyHtml: nextHtml, updatedAt: Date.now() });
+  };
+
   return (
     <div className="work">
       <div className="row between wrap">
@@ -92,9 +116,29 @@ function CaseStudy({ p }: { p: Doc }) {
           {p.caseStudy && <button className="btn sm" onClick={() => app.exportText(`${slug(p.title)}-case-study.md`, text, 'text/markdown')}><Download size={14} /> Export Markdown</button>}
         </div>
       </div>
-      {!p.caseStudy ? <p className="muted small">Arranges what you wrote above into Context, Problem, Research, Insights, Strategic decisions, Proposed solution, Trade-offs, Execution, Success metrics and Learnings. Empty sections are flagged so you know what a reviewer would miss.</p>
-        : mode === 'edit' ? <textarea id="case-study" className="input auto mono" rows={14} value={text} onChange={(e) => setText(e.target.value)} onBlur={() => text !== p.caseStudy && patch('projects', p.id, { caseStudy: text, updatedAt: Date.now() })} />
-        : <div className="card flat"><Markdown src={text} className="prose sm" /></div>}
+      {!p.caseStudy ? (
+        <p className="muted small">Arranges what you wrote above into Context, Problem, Research, Insights, Strategic decisions, Proposed solution, Trade-offs, Execution, Success metrics and Learnings. Empty sections are flagged so you know what a reviewer would miss.</p>
+      ) : mode === 'edit' ? (
+        <RichTextEditor
+          key={`${p.id}-${genRev}`}
+          id="case-study"
+          variant="full"
+          bordered
+          ariaLabel="Portfolio case study"
+          minHeight="320px"
+          initialHtml={html}
+          saveStatus={saveStatus}
+          onChange={(nextHtml, nextText) => {
+            setHtml(nextHtml);
+            setText(nextText);
+            setSaveStatus('saving');
+            saveCaseStudy(nextHtml, nextText);
+          }}
+          placeholder="Refine your portfolio case study with headings, lists, and highlights…"
+        />
+      ) : (
+        <div className="card flat"><RichContent html={html} fallback={text} className="prose sm" /></div>
+      )}
     </div>
   );
 }
@@ -136,7 +180,15 @@ function Compare({ t }: { t: Doc }) {
       {o && (
         <div className="table-wrap"><table className="table">
           <thead><tr><th></th><th>{t.title}</th><th>{o.title}</th></tr></thead>
-          <tbody>{T_SECTIONS.map((s) => <tr key={s.key}><th>{s.label}</th><td>{t[s.key] || <span className="muted">—</span>}</td><td>{o[s.key] || <span className="muted">—</span>}</td></tr>)}</tbody>
+          <tbody>
+            {T_SECTIONS.map((s) => (
+              <tr key={s.key}>
+                <th>{s.label}</th>
+                <td>{t[s.key] || t[`${s.key}Html`] ? <RichContent html={t[`${s.key}Html`]} fallback={t[s.key]} className="prose sm" /> : <span className="muted">—</span>}</td>
+                <td>{o[s.key] || o[`${s.key}Html`] ? <RichContent html={o[`${s.key}Html`]} fallback={o[s.key]} className="prose sm" /> : <span className="muted">—</span>}</td>
+              </tr>
+            ))}
+          </tbody>
         </table></div>
       )}
     </div>

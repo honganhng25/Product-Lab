@@ -133,7 +133,7 @@ export function addSeconds(lessonId: string, secs: number) {
   const day = get('sessions', id) || { id, total: 0, byLesson: {} };
   put('sessions', { ...day, byLesson: { ...(day.byLesson || {}), [lessonId]: ((day.byLesson || {})[lessonId] || 0) + secs } });
 }
-export function addDaySeconds(secs: number, focus?: { label: string; note: string }) {
+export function addDaySeconds(secs: number, focus?: { label: string; note: string; noteHtml?: string }) {
   const id = dayKey();
   const day = get('sessions', id) || { id, total: 0, byLesson: {} };
   put('sessions', {

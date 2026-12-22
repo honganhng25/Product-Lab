@@ -6,6 +6,9 @@ import {
   addCourse, addLesson, addModule, addStage, courses, currentCourse, deleteCourse, deleteLesson, deleteModule, deleteStage,
   dropLesson, flatLessons, isDone, lessonsOf, modulesOf, move, pct, resumeTarget, setSetting, stageLessons, stagesOf,
 } from '../model';
+import { RichTextEditor } from '../components/RichTextEditor';
+import { RichContent } from '../components/RichContent';
+import { toEditorHtml } from '../richText';
 
 export function Curriculum() {
   const app = useApp();
@@ -115,7 +118,7 @@ export function Curriculum() {
               {isOpen && (
                 <div className="stage-body">
                   <div className="stage-info">
-                    {stage.overview && <p className="measure">{stage.overview}</p>}
+                    {(stage.overview || stage.overviewHtml) && <RichContent html={stage.overviewHtml} fallback={stage.overview} className="measure prose sm" />}
                     <div className="two-col">
                       {stage.objectives?.length > 0 && <div><h4>Learning objectives</h4><ul>{stage.objectives.map((o: string, i: number) => <li key={i}>{o}</li>)}</ul></div>}
                       {stage.deliverables?.length > 0 && <div><h4>Deliverables</h4><ul>{stage.deliverables.map((o: string, i: number) => <li key={i}>{o}</li>)}</ul></div>}
@@ -203,10 +206,25 @@ export function Curriculum() {
 }
 
 function StageForm({ stage, onClose }: { stage: Doc; onClose: () => void }) {
-  const [f, setF] = useState({ title: stage.title, weeks: stage.weeks, overview: stage.overview || '', objectives: (stage.objectives || []).join('\n'), deliverables: (stage.deliverables || []).join('\n') });
+  const [f, setF] = useState({
+    title: stage.title,
+    weeks: stage.weeks,
+    overview: stage.overview || '',
+    overviewHtml: toEditorHtml(stage.overviewHtml, stage.overview),
+    objectives: (stage.objectives || []).join('\n'),
+    deliverables: (stage.deliverables || []).join('\n'),
+  });
   const lines = (s: string) => s.split('\n').map((x) => x.trim()).filter(Boolean);
   const save = () => {
-    put('stages', { ...stage, title: f.title.trim() || stage.title, weeks: Number(f.weeks) || 1, overview: f.overview, objectives: lines(f.objectives), deliverables: lines(f.deliverables) });
+    put('stages', {
+      ...stage,
+      title: f.title.trim() || stage.title,
+      weeks: Number(f.weeks) || 1,
+      overview: f.overview,
+      overviewHtml: f.overviewHtml,
+      objectives: lines(f.objectives),
+      deliverables: lines(f.deliverables),
+    });
     onClose();
   };
   return (
@@ -214,7 +232,19 @@ function StageForm({ stage, onClose }: { stage: Doc; onClose: () => void }) {
       <div className="form">
         <label>Title<input id="stage-title" className="input" value={f.title} onChange={(e) => setF({ ...f, title: e.target.value })} /></label>
         <label>Estimated weeks<input id="stage-weeks" className="input" type="number" min={1} value={f.weeks} onChange={(e) => setF({ ...f, weeks: e.target.value })} /></label>
-        <label>Overview<textarea id="stage-overview" className="input" rows={3} value={f.overview} onChange={(e) => setF({ ...f, overview: e.target.value })} /></label>
+        <div className="field">
+          <label htmlFor="stage-overview">Overview</label>
+          <RichTextEditor
+            id="stage-overview"
+            variant="compact"
+            toolbarDock="bottom"
+            ariaLabel="Stage overview"
+            minHeight="84px"
+            initialHtml={f.overviewHtml}
+            placeholder="Summarize what this stage covers…"
+            onChange={(nextHtml, nextText) => setF((prev) => ({ ...prev, overview: nextText, overviewHtml: nextHtml }))}
+          />
+        </div>
         <label>Learning objectives, one per line<textarea id="stage-objectives" className="input" rows={4} value={f.objectives} onChange={(e) => setF({ ...f, objectives: e.target.value })} /></label>
         <label>Deliverables, one per line<textarea id="stage-deliverables" className="input" rows={4} value={f.deliverables} onChange={(e) => setF({ ...f, deliverables: e.target.value })} /></label>
       </div>
