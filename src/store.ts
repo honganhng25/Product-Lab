@@ -1,8 +1,10 @@
 // Data layer. One in-memory copy of every collection, mirrored to a backend:
 //  - "db":    the artifact database (data follows the owner's Claude account)
-//  - "local": this browser's localStorage (used when no database is available)
+//  - "cloud": the signed-in Google account's private space in Firebase (see cloud.ts)
+//  - "local": this browser's localStorage (used when neither is available)
 // Every entity is one document, so an edit rewrites only that document.
 import { useSyncExternalStore } from 'react';
+import { cloudConfigured, watchAuth, signInWithGoogle, signOutOfGoogle, signInErrorText, userDb, type CloudUser } from './cloud';
 
 export const COLLS = [
   'meta', 'courses', 'stages', 'modules', 'lessons',
@@ -24,8 +26,11 @@ const subs = new Set<() => void>();
 const emit = () => { version++; subs.forEach((f) => f()); };
 
 export const status = {
-  phase: 'loading' as 'loading' | 'slow' | 'ready' | 'unconfirmed',
-  mode: 'local' as 'db' | 'local',
+  phase: 'loading' as 'loading' | 'slow' | 'ready' | 'unconfirmed' | 'signin',
+  mode: 'local' as 'db' | 'cloud' | 'local',
+  user: null as CloudUser | null,
+  signInError: '' as string,
+  signingIn: false,
   save: 'idle' as 'idle' | 'saving' | 'saved' | 'error',
   pendingWrites: 0,
   error: '' as string,
@@ -80,7 +85,7 @@ async function pump(path: string) {
     pending.delete(path);
     await slot();
     try { await writeOnce(path, data); failed.delete(path); }
-    catch (e: any) { failed.set(path, data); status.error = e?.message || String(e?.code || e); }
+    catch (e: any) { if (!db) continue; failed.set(path, data); status.error = e?.message || String(e?.code || e); }
     finally { release(); }
   }
   running.delete(path);
@@ -95,7 +100,7 @@ function settle() {
 
 let localTimer: any = null;
 function persist(coll: string, id: string, data: Doc | null) {
-  if (status.mode === 'db') {
+  if (status.mode !== 'local') {
     pending.set(`${coll}/${id}`, data);
     status.save = 'saving';
     pump(`${coll}/${id}`);
@@ -120,13 +125,18 @@ export function retryFailed() {
 // ---------- boot ----------
 export async function boot() {
   const c = (window as any).claude;
-  if (!c?.use) return bootLocal();
+  if (!c?.use) return cloudConfigured ? bootCloud() : bootLocal();
   const slow = setTimeout(() => { if (status.phase === 'loading') { status.phase = 'slow'; emit(); } }, 10000);
   let ns: any = null;
   try { ns = await c.use('db'); } catch { ns = null; }
   if (!ns) { clearTimeout(slow); return bootLocal(); }
   db = ns;
   status.mode = 'db';
+  await loadAll(slow);
+}
+
+async function loadAll(slow?: any) {
+  const target = db;
   try {
     let confirmed = true;
     const next = empty();
@@ -135,16 +145,93 @@ export async function boot() {
       if (snap.metadata?.fromCache) confirmed = false;
       for (const d of snap.docs) next[coll][d.id] = { ...(d.data() as any), id: d.id };
     }));
+    if (db !== target) return; // signed out or switched account while loading
     state = next;
     // Nothing found, but the store has not confirmed it: do not offer a fresh setup.
     status.phase = !confirmed && !next.meta.app ? 'unconfirmed' : 'ready';
     status.save = 'saved';
   } catch (e: any) {
+    if (db !== target) return;
     status.phase = 'unconfirmed';
     status.error = e?.message || String(e?.code || e);
   }
-  clearTimeout(slow);
+  if (slow) clearTimeout(slow);
   emit();
+}
+
+// ---------- Google account ----------
+let watching = false;
+let loadedUid = '';
+async function bootCloud() {
+  status.mode = 'cloud';
+  if (status.user) return openAccount(status.user); // "Try again" after a failed load
+  if (watching) return;
+  watching = true;
+  const slow = setTimeout(() => { if (status.phase === 'loading') { status.phase = 'slow'; emit(); } }, 10000);
+  try {
+    await watchAuth((user) => {
+      clearTimeout(slow);
+      if (user) openAccount(user);
+      else closeAccount();
+    });
+  } catch (e: any) {
+    clearTimeout(slow);
+    watching = false;
+    status.phase = 'unconfirmed';
+    status.error = e?.message || 'The sign-in service couldn\u2019t be loaded.';
+    emit();
+  }
+}
+
+async function openAccount(user: CloudUser) {
+  status.user = user;
+  status.signingIn = false;
+  status.signInError = '';
+  if (loadedUid === user.uid && status.phase === 'ready') { emit(); return; }
+  loadedUid = user.uid;
+  db = userDb(user.uid);
+  state = empty();
+  status.phase = 'loading';
+  emit();
+  await loadAll();
+}
+
+function closeAccount() {
+  db = null;
+  loadedUid = '';
+  pending.clear();
+  failed.clear();
+  state = empty();
+  status.user = null;
+  status.signingIn = false;
+  status.save = 'idle';
+  status.phase = 'signin';
+  emit();
+}
+
+export async function signIn() {
+  status.signingIn = true;
+  status.signInError = '';
+  emit();
+  try { await signInWithGoogle(); }
+  catch (e: any) { status.signInError = signInErrorText(e); }
+  // On success the auth watcher opens the account; either way the button is released here.
+  if (!status.user) { status.signingIn = false; emit(); }
+}
+
+/** Waits for unsaved changes (up to a few seconds), then signs out. */
+export async function signOut() {
+  for (let i = 0; i < 40 && pending.size + running.size > 0; i++) await sleep(150);
+  await signOutOfGoogle();
+}
+
+/** Data left in this browser from before sign-in existed, if any. */
+export function browserCopy(): State | null {
+  try {
+    const raw = localStorage.getItem(LOCAL_KEY);
+    const data = raw ? JSON.parse(raw) : null;
+    return data?.meta?.app ? { ...empty(), ...data } : null;
+  } catch { return null; }
 }
 
 function bootLocal() {

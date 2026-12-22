@@ -9,7 +9,7 @@ const PARTS: { id: string; title: string; when: string; steps: Step[] }[] = [
     steps: [
       { title: 'Set your daily goal', text: 'Pick the number of study minutes you can keep on a busy day. 30 is the default. A small goal you meet beats a large one you skip.', go: ['Open Settings', { view: 'settings' }] },
       { title: 'Plan your week', text: 'Add the lessons you intend to study to specific days. Three or four lessons a week is a steady pace for this course.', go: ['Open Weekly Planner', { view: 'planner' }] },
-      { title: 'Check where your data is saved', text: 'The bottom of the sidebar says where your work is stored. Download a backup from Settings once a week.' },
+      { title: 'Check where your data is saved', text: 'The bottom of the sidebar says where your work is stored. Download a backup from Settings now and then as your own copy.' },
     ],
   },
   {

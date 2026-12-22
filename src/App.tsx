@@ -4,7 +4,7 @@ import {
   Moon, Sun, ClipboardList, Repeat, BarChart3, FlaskConical, PenLine, Library, Check, CloudOff, Cloud, Copy, CalendarDays, Sparkles, Compass,
   PanelLeftClose, PanelLeftOpen,
 } from 'lucide-react';
-import { useStore, status, boot, get, all, put, merge, replaceAll, retryFailed, COLLS } from './store';
+import { useStore, status, boot, get, all, put, merge, replaceAll, retryFailed, signIn, signOut, browserCopy, COLLS } from './store';
 import { Ctx, Route, Confirm, Modal, saveFile, useApp } from './lib';
 import { CAPTURE_TYPES, createNote, currentCourse, flatLessons, resumeTarget, settings, setSetting, streak } from './model';
 import { restoreFromFile, prepStarter } from './backup';
@@ -174,6 +174,7 @@ export function App() {
       </div>
     );
   }
+  if (status.phase === 'signin') return <SignIn />;
   if (!get('meta', 'app')) return <Ctx.Provider value={api}><Setup /></Ctx.Provider>;
 
   const st = streak();
@@ -322,7 +323,7 @@ export function App() {
 }
 
 function SaveStatus({ collapsed = false }: { collapsed?: boolean }) {
-  const where = status.mode === 'db' ? 'your Claude account' : 'this browser';
+  const where = status.mode === 'db' ? 'your Claude account' : status.mode === 'cloud' ? 'your Google account' : 'this browser';
   if (status.save === 'error') {
     return (
       <button className="save-status err" onClick={retryFailed} title="Some changes didn’t save. Retry">
@@ -344,11 +345,33 @@ function SaveStatus({ collapsed = false }: { collapsed?: boolean }) {
   );
 }
 
+// ---------- sign-in ----------
+function SignIn() {
+  return (
+    <div className="center-screen setup">
+      <div className="brand-mark">PL</div>
+      <h1 className="serif">Product Lab</h1>
+      <p className="tagline serif">Learn with intention. Build with evidence. Grow with consistency.</p>
+      <p className="muted measure">
+        Sign in to open your own lab. Your lessons, notes, flashcards and progress are saved privately to your account,
+        so they follow you to any device and nobody else can see them.
+      </p>
+      <div className="setup-actions">
+        <button className="btn primary lg" disabled={status.signingIn} onClick={() => signIn()}>
+          {status.signingIn ? 'Waiting for Google\u2026' : 'Sign in with Google'}
+        </button>
+      </div>
+      {status.signInError && <p className="muted small" role="alert">{status.signInError}</p>}
+    </div>
+  );
+}
+
 // ---------- first run ----------
 function Setup() {
   const app = useApp();
   const [busy, setBusy] = useState('');
   const fileRef = useRef<HTMLInputElement>(null);
+  const local = useMemo(() => (status.mode === 'cloud' ? browserCopy() : null), []);
   const install = useCallback(async () => {
     setBusy('Installing the academy…');
     try {
@@ -377,7 +400,14 @@ function Setup() {
         <button className="btn" disabled={!!busy} onClick={() => fileRef.current?.click()}>Restore a backup</button>
         <input ref={fileRef} type="file" accept=".json,application/json" hidden id="setup-restore" onChange={(e) => restoreFromFile(e.target.files?.[0], app)} />
       </div>
-      <p className="muted small">{status.mode === 'db' ? 'Saved to your Claude account, so it follows you across devices.' : 'Saved in this browser only.'}</p>
+      {status.mode === 'cloud' && local && (
+        <p className="muted measure">
+          This browser still holds a lab from before sign-in was added.{' '}
+          <button className="btn sm" disabled={!!busy} onClick={() => { setBusy('Moving your data\u2026'); replaceAll(local); }}>Move it into my account</button>
+        </p>
+      )}
+      <p className="muted small">{status.mode === 'db' ? 'Saved to your Claude account, so it follows you across devices.' : status.mode === 'cloud' ? `Saved privately to your Google account${status.user?.email ? ` (${status.user.email})` : ''}, so it follows you across devices.` : 'Saved in this browser only.'}</p>
+      {status.mode === 'cloud' && <p className="muted small"><button className="btn ghost sm" onClick={() => signOut()}>Sign out</button></p>}
       {status.save === 'saving' && <p className="muted small">Saving… {status.pendingWrites} left</p>}
     </div>
   );
