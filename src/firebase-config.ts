@@ -5,10 +5,10 @@
 //
 // While apiKey is empty, sign-in is off and the app saves in the browser as before.
 export const firebaseConfig = {
-  apiKey: '',
-  authDomain: '',
-  projectId: '',
-  storageBucket: '',
-  messagingSenderId: '',
-  appId: '',
+  apiKey: 'AIzaSyAXxSzs44UZRwuPyCZGwh4ydDesyHAf4Hc',
+  authDomain: 'product-lab-4842a.firebaseapp.com',
+  projectId: 'product-lab-4842a',
+  storageBucket: 'product-lab-4842a.firebasestorage.app',
+  messagingSenderId: '235191252001',
+  appId: '1:235191252001:web:e446f2c7492f7ba742df60',
 };
