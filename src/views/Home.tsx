@@ -1,3 +1,4 @@
+import { RecallCard } from './Recall';
 import { useState } from 'react';
 import { ArrowRight, BookOpen, CheckCircle2, Flame, Inbox, NotebookPen, Zap, Target, Clock, ClipboardList, Repeat, PenLine, Timer, Check, Flag, Lightbulb } from 'lucide-react';
 import { all, get, patch, put } from '../store';
@@ -24,6 +25,7 @@ const ACT = {
   journal_written: { icon: PenLine, verb: 'Reflected' },
   review_session: { icon: Repeat, verb: 'Reviewed' },
   focus_session: { icon: Timer, verb: 'Focus session' },
+  recall_answered: { icon: CheckCircle2, verb: 'Answered from memory' },
   project_updated: { icon: Flag, verb: 'Project' },
 } as Record<string, any>;
 
@@ -82,6 +84,7 @@ export function Home() {
         </div>
       </header>
 
+      <RecallCard />
       <DailyQuestion />
       {contentPending() && (
         <section className="card whats-new" aria-label="Curriculum update">

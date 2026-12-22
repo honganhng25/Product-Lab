@@ -12,6 +12,8 @@ export const COLLS = [
   // V2-V5
   'assignments', 'cards', 'reviews', 'explains', 'journal', 'projects', 'teardowns',
   'decisions', 'resources', 'plan', 'goals', 'chats', 'highlights',
+  // V6: answers to each lesson's questions before, after and a week later
+  'attempts',
 ] as const;
 export type Coll = (typeof COLLS)[number];
 export type Doc = { id: string; [k: string]: any };

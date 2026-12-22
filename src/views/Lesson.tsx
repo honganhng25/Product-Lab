@@ -4,6 +4,7 @@ import { addCard } from '../srs';
 import { all, get, patch, put, Doc } from '../store';
 import { Bar, useApp, useDebounced, Modal } from '../lib';
 import { HighlightableLesson } from '../components/HighlightableLesson';
+import { FirstGuess, CheckBack, itemsFor } from './Recall';
 import { RichTextEditor, type RichTextEditorHandle } from '../components/RichTextEditor';
 import { LessonVideoSection } from '../components/LessonVideoPlayer';
 import { quoteToHtml, toEditorHtml, type SaveStatus } from '../richText';
@@ -128,6 +129,7 @@ function LessonView({ lessonId }: { lessonId: string }) {
           </p>
 
           {!editing && lesson.content && <StudyPath lesson={lesson} prog={prog} done={done} />}
+          {!editing && lesson.content && <FirstGuess lesson={lesson} />}
           {!editing && (lesson.videos || []).length > 0 && (
             <LessonVideoSection
               lessonId={lessonId}
@@ -169,6 +171,7 @@ function LessonView({ lessonId }: { lessonId: string }) {
                 jumpHighlightId={app.route.highlightId}
                 jumpNonce={app.route.jumpNonce}
               />
+              <CheckBack lesson={lesson} />
               {((lesson.sources || []).length > 0 || (lesson.related || []).length > 0) && (
                 <section className="refs" aria-label="Sources">
                   {(lesson.sources || []).length > 0 && <><h2 className="panel-title">Sources for this lesson</h2>
@@ -211,6 +214,8 @@ function StudyPath({ lesson, prog, done }: { lesson: Doc; prog: Doc; done: boole
   const seen = (prog.watched || []).filter((id: string) => (lesson.videos || []).some((v: any) => v.id === id)).length;
   const words = all('notes').filter((n) => n.lessonId === lesson.id).reduce((a, n) => a + wordCount(n.body || ''), 0);
   const cards = all('cards').filter((c) => c.lessonId === lesson.id).length;
+  const qs = itemsFor(lesson);
+  const answered = qs.filter((i) => i.after).length;
   const to = (sel: string, focus?: boolean) => {
     const el = document.querySelector<HTMLElement>(sel);
     if (!el) return;
@@ -226,7 +231,7 @@ function StudyPath({ lesson, prog, done }: { lesson: Doc; prog: Doc; done: boole
     { k: 'read', label: 'Read', hint: prog.readEnd || done ? 'Reached the end' : 'To the end, actively', ok: !!prog.readEnd || done, run: () => to('.lesson-body .prose') },
     { k: 'notes', label: 'Write notes', hint: words ? `${words} words` : 'In your own words', ok: words >= 20, run: () => to('#lesson-note', true) },
     { k: 'cards', label: 'Make flashcards', hint: cards ? `${cards} made` : 'Two or three', ok: cards >= 1, run: () => to('#make-card', true) },
-    { k: 'check', label: 'Practise and check', hint: 'Answer from memory', ok: done, run: () => heading('practice') },
+    { k: 'check', label: 'Practise and check', hint: qs.length && answered ? `${answered} of ${qs.length} answered` : 'Answer from memory', ok: done || (qs.length > 0 && answered >= qs.length), run: () => (qs.length ? to('#check-back') : heading('practice')) },
     { k: 'done', label: 'Mark complete', hint: done ? 'Completed' : 'When you can explain it', ok: done, run: () => to('.lesson-foot') },
   ];
   const next = steps.find((s) => !s.ok);
