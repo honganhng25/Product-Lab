@@ -2082,3 +2082,16 @@ textarea.input { resize: vertical; line-height: 1.55; }
 fieldset.choice { border: 0; padding: 0; margin: 0; min-width: 0; }
 fieldset.choice legend { padding: 0; margin-bottom: 6px; font-weight: 500; }
 .banner .btn.sm { margin-left: 4px; }
+
+/* ---------- first guess, then and now ---------- */
+.card.guess { gap: 14px; margin: 18px 0; }
+.card.guess.wide { margin: 0 0 4px; }
+.card.guess h2 { font-size: 21px; margin: 2px 0 4px; }
+.guess-q { display: flex; flex-direction: column; gap: 6px; margin: 0; }
+.guess-q > span { font-weight: 500; line-height: 1.5; }
+.guess-saved { display: flex; gap: 6px; align-items: center; margin: 14px 0; }
+.then-now { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); }
+.then-now > div { padding: 10px 12px; border-radius: 8px; background: var(--bg); border: 1px solid var(--line); min-width: 0; }
+.then-now > div:first-child:not(:only-child) { border-style: dashed; }
+.then-now p { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; line-height: 1.55; }
+.then-now .eyebrow { margin-bottom: 4px; }

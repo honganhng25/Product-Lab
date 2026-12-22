@@ -6,6 +6,7 @@ import { Records, Config, Tabs } from '../records';
 import { currentCourse, dayKey, logOncePerDay, stagesOf, wordCount } from '../model';
 import { evidence } from '../insight';
 import { HighlightsJournal } from '../components/HighlightsJournal';
+import { ThenNowJournal, allPairs } from './Recall';
 import { allHighlights } from '../highlights';
 import type { RichTextEditorHandle } from '../components/RichTextEditor';
 import { JOURNAL_PROMPTS, buildJournalTemplateHtml, htmlToPlainText, legacyJournalToHtml } from '../richText';
@@ -68,18 +69,23 @@ const journalCfg: Config = {
 export function Journal() {
   const app = useApp();
   const hlCount = allHighlights().length;
+  const pairCount = allPairs().length;
   const tab =
-    app.route.tab === 'timeline'
+    app.route.tab === 'thennow'
+      ? 'thennow'
+      : app.route.tab === 'timeline'
       ? 'timeline'
       : app.route.tab === 'entries' || (app.route.id && app.route.tab !== 'highlights')
         ? 'entries'
         : 'highlights';
   const tabList: [string, string][] = [
     ['highlights', hlCount ? `Highlights (${hlCount})` : 'Highlights'],
+    ['thennow', pairCount ? `Then and now (${pairCount})` : 'Then and now'],
     ['entries', 'Entries'],
     ['timeline', 'Learning timeline'],
   ];
   const tabs = <Tabs view="journal" tabs={tabList} current={tab} />;
+  if (tab === 'thennow') return <ThenNowJournal tabs={tabs} />;
   if (tab === 'timeline') return <Timeline tabs={tabs} />;
   if (tab === 'entries') return <Records cfg={journalCfg} tabs={tabs} />;
   return <HighlightsJournal tabs={tabs} />;
