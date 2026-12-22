@@ -4,7 +4,7 @@
 //  - "local": this browser's localStorage (used when neither is available)
 // Every entity is one document, so an edit rewrites only that document.
 import { useSyncExternalStore } from 'react';
-import { cloudConfigured, watchAuth, signInWithGoogle, signOutOfGoogle, signInErrorText, userDb, type CloudUser } from './cloud';
+import { cloudConfigured, watchAuth, signInWithGoogle, signOutOfGoogle, signInErrorText, userDb, deleteAccount as deleteCloudAccount, type CloudUser } from './cloud';
 
 export const COLLS = [
   'meta', 'courses', 'stages', 'modules', 'lessons',
@@ -31,6 +31,7 @@ export const status = {
   user: null as CloudUser | null,
   signInError: '' as string,
   signingIn: false,
+  online: typeof navigator === 'undefined' ? true : navigator.onLine,
   save: 'idle' as 'idle' | 'saving' | 'saved' | 'error',
   pendingWrites: 0,
   error: '' as string,
@@ -114,7 +115,17 @@ function flushLocal() {
   catch (e: any) { status.save = 'error'; status.error = 'This browser refused to store the data.'; }
   emit();
 }
-if (typeof window !== 'undefined') window.addEventListener('pagehide', () => { if (status.mode === 'local') flushLocal(); });
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', () => { if (status.mode === 'local') flushLocal(); });
+  // Changes still on their way to the account: ask before the tab closes. Offline, they are
+  // already kept on the device and sync later, so there is nothing to warn about.
+  window.addEventListener('beforeunload', (e) => {
+    if (status.mode !== 'local' && status.online && pending.size + running.size > 0) { e.preventDefault(); e.returnValue = ''; }
+  });
+  const net = () => { status.online = navigator.onLine; emit(); };
+  window.addEventListener('online', net);
+  window.addEventListener('offline', net);
+}
 
 export function retryFailed() {
   for (const [path, data] of failed) { pending.set(path, data); pump(path); }
@@ -147,6 +158,11 @@ async function loadAll(slow?: any) {
     }));
     if (db !== target) return; // signed out or switched account while loading
     state = next;
+    shared = new Set();
+    if (status.mode === 'cloud' && next.meta.app?.shared) {
+      await overlayCurriculum(await loadStarter());
+      if (db !== target) return;
+    }
     // Nothing found, but the store has not confirmed it: do not offer a fresh setup.
     status.phase = !confirmed && !next.meta.app ? 'unconfirmed' : 'ready';
     status.save = 'saved';
@@ -156,6 +172,62 @@ async function loadAll(slow?: any) {
     status.error = e?.message || String(e?.code || e);
   }
   if (slow) clearTimeout(slow);
+  emit();
+}
+
+// ---------- shared curriculum ----------
+// In a Google account the shipped curriculum is not copied into every account. It is read from
+// the site and laid under the person's own records: a course, stage, module or lesson is stored
+// in the account only once they edit it, and one they delete is remembered in meta/removed.
+export const BASE_COLLS = ['courses', 'stages', 'modules', 'lessons'] as const;
+let shared = new Set<string>();   // "coll/id" shown from the site, not stored in the account
+let shipped = new Set<string>();  // every "coll/id" the shipped curriculum contains
+export const isShared = (coll: string, id: string) => shared.has(`${coll}/${id}`);
+
+/** The shipped curriculum, from the network or, offline, from the copy kept on the device. */
+export async function loadStarter(): Promise<any> {
+  const url = './starter.json';
+  try {
+    const res = await fetch(url);
+    if (!res.ok) throw new Error(String(res.status));
+    try { (await caches.open('productlab-starter')).put(url, res.clone()); } catch { /* no cache storage */ }
+    return await res.json();
+  } catch (e) {
+    try { const hit = await (await caches.open('productlab-starter')).match(url); if (hit) return await hit.json(); } catch { /* fall through */ }
+    throw new Error('The curriculum couldn\u2019t be loaded. Check your connection.');
+  }
+}
+
+async function overlayCurriculum(starter: any) {
+  const removed = new Set<string>(state.meta.removed?.keys || []);
+  let own = 0;
+  shipped = new Set();
+  for (const coll of BASE_COLLS) {
+    const next = { ...state[coll] };
+    for (const [id, d] of Object.entries<any>(starter.data?.[coll] || {})) {
+      const key = `${coll}/${id}`;
+      shipped.add(key);
+      if (next[id]) { own++; continue; }
+      if (removed.has(key)) continue;
+      next[id] = { ...d, id };
+      shared.add(key);
+    }
+    state[coll] = next;
+  }
+  // Nothing of the curriculum is stored in the account, so it is always the current edition.
+  const st = state.meta.settings;
+  if (!own && starter.contentVersion && (st?.contentVersion || 0) < starter.contentVersion) {
+    put('meta', { ...(st || {}), id: 'settings', contentVersion: starter.contentVersion });
+  }
+}
+
+/** First install in a Google account: only the person's own records are written to it. */
+export async function installShared(starter: any, own: State) {
+  const mine: State = { ...own };
+  for (const coll of BASE_COLLS) delete mine[coll];
+  merge(mine);
+  put('meta', { id: 'app', schema: 1, installedAt: Date.now(), shared: true });
+  await overlayCurriculum(starter);
   emit();
 }
 
@@ -202,6 +274,7 @@ function closeAccount() {
   pending.clear();
   failed.clear();
   state = empty();
+  shared = new Set();
   status.user = null;
   status.signingIn = false;
   status.save = 'idle';
@@ -223,6 +296,13 @@ export async function signIn() {
 export async function signOut() {
   for (let i = 0; i < 40 && pending.size + running.size > 0; i++) await sleep(150);
   await signOutOfGoogle();
+}
+
+/** Removes everything saved in the account and the sign-in itself. Cannot be undone. */
+export async function deleteAccount() {
+  if (!status.user) return;
+  for (let i = 0; i < 40 && pending.size + running.size > 0; i++) await sleep(150);
+  await deleteCloudAccount(status.user.uid, COLLS);
 }
 
 /** Data left in this browser from before sign-in existed, if any. */
@@ -254,6 +334,7 @@ const clean = (d: Doc): Doc => JSON.parse(JSON.stringify(d));
 
 export function put(coll: Coll, doc: Doc) {
   const d = clean(doc);
+  shared.delete(`${coll}/${d.id}`); // edited: from now on it lives in the account
   state[coll] = { ...state[coll], [d.id]: d };
   persist(coll, d.id, d);
   emit();
@@ -267,7 +348,13 @@ export function remove(coll: Coll, id: string) {
   const next = { ...state[coll] };
   delete next[id];
   state[coll] = next;
-  persist(coll, id, null);
+  const key = `${coll}/${id}`;
+  const wasShared = shared.delete(key);
+  if (shipped.has(key) && state.meta.app?.shared) {
+    const keys: string[] = state.meta.removed?.keys || [];
+    if (!keys.includes(key)) put('meta', { id: 'removed', keys: [...keys, key] });
+  }
+  if (!wasShared) persist(coll, id, null);
   emit();
 }
 

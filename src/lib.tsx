@@ -56,6 +56,9 @@ export function Markdown({ src, onWiki, className = '' }: { src: string; onWiki?
   );
 }
 
+/** True when the page runs as the owner's artifact on claude.ai, where the AI features work. */
+export const hasClaude = typeof window !== 'undefined' && !!(window as any).claude?.use;
+
 // ----- export -----
 /** Save a generated file. Returns 'manual' when the page has no way to download. */
 export async function saveFile(filename: string, text: string, mime = 'text/plain'): Promise<'saved' | 'declined' | 'manual'> {

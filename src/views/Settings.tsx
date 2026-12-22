@@ -1,14 +1,50 @@
-import { useRef } from 'react';
-import { Download, Eraser, FileText, Upload, Plus, LogOut } from 'lucide-react';
-import { all, remove, snapshot, status, signOut, COLLS } from '../store';
+import { useRef, useState } from 'react';
+import { Download, Eraser, FileText, Upload, Plus, LogOut, CalendarPlus, Trash2 } from 'lucide-react';
+import { all, remove, snapshot, status, signOut, deleteAccount, COLLS } from '../store';
 import { useApp } from '../lib';
-import { noteMarkdown, settings, setSetting, dayKey } from '../model';
+import { noteMarkdown, settings, setSetting, dayKey, BACKGROUNDS, AIMS } from '../model';
 import { restoreFromFile, addSamples } from '../backup';
 
 export function Settings() {
   const app = useApp();
   const s = settings();
   const fileRef = useRef<HTMLInputElement>(null);
+  const [remindAt, setRemindAt] = useState<string>(s.remindAt || '20:00');
+  const [deleting, setDeleting] = useState(false);
+  // A calendar file with one repeating daily event. The person's own calendar app does the reminding,
+  // so it works on every device without the site having to send anything.
+  const reminder = () => {
+    const [h, m] = (remindAt || '20:00').split(':').map((x) => x.padStart(2, '0'));
+    const d = new Date();
+    const ymd = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+    const mins = Math.min(120, Math.max(5, s.dailyGoalMin || 30));
+    const end = new Date(2000, 0, 1, Number(h), Number(m) + mins);
+    const endDay = end.getDate() > 1 ? '2359' : `${String(end.getHours()).padStart(2, '0')}${String(end.getMinutes()).padStart(2, '0')}`;
+    const site = location.origin + location.pathname;
+    const ics = [
+      'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Product Lab//Study reminder//EN', 'BEGIN:VEVENT',
+      `UID:study-${Date.now()}@product-lab`, `DTSTAMP:${new Date().toISOString().replace(/[-:]/g, '').replace(/\.\d+/, '')}`,
+      `DTSTART:${ymd}T${h}${m}00`, `DTEND:${ymd}T${endDay}00`, 'RRULE:FREQ=DAILY',
+      'SUMMARY:Study in Product Lab', `DESCRIPTION:Review the flashcards that are due\\, then continue your lesson. ${site}`, `URL:${site}`,
+      'BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:Study in Product Lab', 'TRIGGER:PT0M', 'END:VALARM',
+      'END:VEVENT', 'END:VCALENDAR',
+    ].join('\r\n');
+    setSetting({ remindAt });
+    app.exportText('product-lab-study-reminder.ics', ics, 'text/calendar');
+  };
+  const removeAccount = () => app.confirm({
+    title: 'Delete your account and everything in it?',
+    body: 'Your notes, flashcards, assignments, projects, progress and settings are deleted from the server, and your sign-in is removed. This cannot be undone. Download a backup first if you want a copy. Google will ask you to confirm it is you.',
+    action: 'Delete my account', danger: true,
+    onYes: () => {
+      setDeleting(true);
+      deleteAccount().then(() => { try { localStorage.removeItem('productlab.v1'); } catch { /* ignore */ } }, (e: any) => {
+        setDeleting(false);
+        const code = String(e?.code || '');
+        app.toast(code.includes('popup') || code.includes('cancelled') ? 'Not deleted: the Google confirmation was closed.' : 'The account couldn’t be deleted. Check your connection and try again.');
+      });
+    },
+  });
   const demo = COLLS.flatMap((c) => all(c).filter((d) => d.demo).map((d) => [c, d.id] as const));
   const backup = () => app.exportText(`product-lab-backup-${dayKey()}.json`, JSON.stringify({ app: 'product-lab', schema: 1, exportedAt: Date.now(), data: snapshot() }, null, 1), 'application/json');
   const notesMd = () => {
@@ -27,6 +63,18 @@ export function Settings() {
           <label>Daily study goal, in minutes
             <input id="set-goal" className="input" type="number" min={5} max={600} step={5} defaultValue={s.dailyGoalMin} onBlur={(e) => setSetting({ dailyGoalMin: Math.max(5, Number(e.target.value) || 30) })} />
           </label>
+          {status.mode === 'cloud' && <>
+            <label>Where you are starting from
+              <select id="set-background" className="input select" value={s.background || ''} onChange={(e) => setSetting({ background: e.target.value })}>
+                <option value="">Not set</option>{BACKGROUNDS.map((b) => <option key={b}>{b}</option>)}
+              </select>
+            </label>
+            <label>What you are aiming for
+              <select id="set-aim" className="input select" value={s.aim || ''} onChange={(e) => setSetting({ aim: e.target.value })}>
+                <option value="">Not set</option>{AIMS.map((a) => <option key={a}>{a}</option>)}
+              </select>
+            </label>
+          </>}
           <label>Appearance
             <select id="set-theme" className="input select" value={s.theme} onChange={(e) => setSetting({ theme: e.target.value })}>
               <option value="system">Match my device</option><option value="light">Light</option><option value="dark">Dark</option>
@@ -41,9 +89,19 @@ export function Settings() {
           <p className="muted">Signed in with Google as <strong>{status.user.name || status.user.email}</strong>{status.user.name && status.user.email ? ` (${status.user.email})` : ''}. Everything you record is saved to this account and only you can read it.</p>
           <div className="row wrap">
             <button className="btn" onClick={() => signOut().catch(() => app.toast('Signing out didn\u2019t work. Try again.'))}><LogOut size={15} /> Sign out</button>
+            <button className="btn danger-text" disabled={deleting} onClick={removeAccount}><Trash2 size={15} /> {deleting ? 'Deleting\u2026' : 'Delete my account and data'}</button>
           </div>
         </section>
       )}
+
+      <section className="card">
+        <h2 className="panel-title">Study reminder</h2>
+        <p className="muted">Add a daily study time to your own calendar. Your calendar app reminds you on every device where it is set up; Product Lab does not send emails or notifications.</p>
+        <div className="row wrap">
+          <label className="row">Every day at <input id="set-remind" className="input" type="time" value={remindAt} onChange={(e) => setRemindAt(e.target.value)} style={{ width: 'auto' }} /></label>
+          <button className="btn" onClick={reminder}><CalendarPlus size={15} /> Add to my calendar</button>
+        </div>
+      </section>
 
       <section className="card">
         <h2 className="panel-title">Backup and export</h2>

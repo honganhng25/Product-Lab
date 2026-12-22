@@ -23,7 +23,9 @@ async function init() {
   authMod = a;
   fsMod = f;
   auth = a.getAuth(app);
-  fs = f.getFirestore(app);
+  // Keep a copy on the device so the lab opens and saves without a connection, then syncs.
+  try { fs = f.initializeFirestore(app, { localCache: f.persistentLocalCache({ tabManager: f.persistentMultipleTabManager() }) }); }
+  catch { fs = f.getFirestore(app); }
 }
 
 const toUser = (u: any): CloudUser | null =>
@@ -63,6 +65,25 @@ export function signInErrorText(e: any): string {
   if (code === 'auth/operation-not-allowed') return 'Google sign-in isn’t switched on for this Firebase project yet.';
   if (code === 'auth/network-request-failed') return 'The sign-in couldn’t reach Google. Check your connection and try again.';
   return e?.message || 'Sign-in didn’t work. Try again.';
+}
+
+/** Deletes every record in the signed-in person's space, then the sign-in itself. */
+export async function deleteAccount(uid: string, colls: readonly string[]) {
+  await init();
+  const user = auth.currentUser;
+  if (!user || user.uid !== uid) throw new Error('Not signed in.');
+  // Google asks for a fresh sign-in before an account can be removed. Do it first, so nothing is
+  // deleted unless the whole job can finish.
+  await authMod.reauthenticateWithPopup(user, new authMod.GoogleAuthProvider());
+  for (const coll of colls) {
+    const snap = await fsMod.getDocs(fsMod.collection(fs, 'users', uid, coll));
+    for (let i = 0; i < snap.docs.length; i += 400) {
+      const batch = fsMod.writeBatch(fs);
+      for (const d of snap.docs.slice(i, i + 400)) batch.delete(d.ref);
+      await batch.commit();
+    }
+  }
+  await authMod.deleteUser(user);
 }
 
 // Firestore reports codes with hyphens; the store expects underscores.

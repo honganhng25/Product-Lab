@@ -33,7 +33,14 @@ With a Firebase config in `src/firebase-config.ts`, the site requires a Google s
 
 Someone who used the site before sign-in was added is offered a "Move it into my account" button on first sign-in, in the same browser, so their existing data is not lost.
 
-Free-tier limits to know: Firestore's free plan allows 50,000 document reads and 20,000 writes a day. Opening the app reads every record once (roughly 170 for a fresh academy), so the free plan covers a few hundred app openings a day.
+Free-tier limits to know: Firestore's free plan allows 50,000 document reads and 20,000 writes a day. The shipped curriculum is read from the site, not from each account, so opening the app reads only the person's own records (about 30 for a new account, growing with their notes and cards).
+
+Other things the account version does:
+
+- **Offline:** a copy is kept on the device, so the lab opens and saves without a connection and syncs later.
+- **Updates:** each build is stamped, and an open tab shows a "newer version" banner with a Refresh button.
+- **Delete account:** Settings → Account removes every record and the sign-in.
+- **AI Mentor:** shown only in the Claude-hosted version, where it works.
 
 ## Content
 

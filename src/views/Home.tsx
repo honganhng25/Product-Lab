@@ -50,6 +50,8 @@ export function Home() {
   const dayN = Math.floor((Date.now() - installed) / 86400000) + 1;
   const stageDone = resume ? pct(stageLessons(resume.stage.id)) : 0;
   const activity = recentActivity(7);
+  // Until something has been recorded, the charts are empty: leave them out so day one stays simple.
+  const started = st.total > 0 || weekSec > 0 || activity.length > 0 || all('progress').length > 0;
   const due = dueCards();
   const plan = planFor(today);
   const openAssignments = all('assignments').filter((a) => a.status !== 'Completed').sort((a, b) => (a.due || '9999') < (b.due || '9999') ? -1 : 1);
@@ -68,6 +70,7 @@ export function Home() {
         <div>
           <p className="eyebrow">{new Date().toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })} · Day {dayN}</p>
           <h1 className="serif">{greeting}{s.name ? `, ${s.name}` : ''}.</h1>
+          {s.aim && s.aim !== 'Just exploring' && <p className="eyebrow">Your aim · {s.aim}</p>}
           <p className="muted">
             {resume
               ? <>You’re in <b>Stage {resume.stage.order} · {resume.stage.title}</b>. {st.today ? 'Today already counts toward your streak.' : `Complete a lesson, study ${MIN_ACTIVE_SEC / 60} focused minutes, review 5 cards, submit an assignment or write a reflection to count today.`}</>
@@ -90,7 +93,7 @@ export function Home() {
       )}
       {!s.seenV5 && !all('cards').length && !all('assignments').length && (
         <section className="card whats-new" aria-label="What is new">
-          <p><b>Product Lab is now complete.</b> Assignments, Projects, Revision Center, Weekly Planner, Analytics, Learning Journal, Resources and the AI Mentor are in the sidebar. Everything you recorded before is still here.</p>
+          <p><b>Product Lab is now complete.</b> Assignments, Projects, Revision Center, Weekly Planner, Analytics, Learning Journal and Resources are in the sidebar. Everything you recorded before is still here.</p>
           <div className="row wrap">
             <button className="btn primary sm" onClick={() => addSamples().then((n) => { setSetting({ seenV5: true }); app.toast(`Added ${n} example records, marked Demo`); }, () => app.toast('The examples couldn’t be loaded. Check your connection.'))}>Add example content for the new sections</button>
             <button className="btn sm" onClick={() => setSetting({ seenV5: true })}>Dismiss</button>
@@ -165,7 +168,7 @@ export function Home() {
           </ul>
         </section>
 
-        <section className="card" aria-label="This week">
+        {started && <section className="card" aria-label="This week">
           <div className="row between"><p className="eyebrow">Last 7 days</p><span className="small muted num">{fmtMin(weekSec)} · {weekLessons} lesson{weekLessons === 1 ? '' : 's'}</span></div>
           <div className="week" role="img" aria-label={`Study minutes per day for the last 7 days, ${fmtMin(weekSec)} in total`}>
             <div className="goal-line" style={{ bottom: `calc(22px + (100% - 22px) * ${(goalSec / maxSec).toFixed(3)})` }}><span>goal {s.dailyGoalMin}m</span></div>
@@ -181,9 +184,9 @@ export function Home() {
             ))}
           </div>
           {!weekSec && <p className="muted small">No study time recorded yet. Time is logged while a lesson is open and you are active, or when you log a focus session.</p>}
-        </section>
+        </section>}
 
-        <section className="card" aria-label="Streak">
+        {started && <section className="card" aria-label="Streak">
           <p className="eyebrow">Consistency</p>
           <dl className="stats three">
             <div><dt><Flame size={13} /> Current streak</dt><dd className="num">{st.current}</dd></div>
@@ -192,7 +195,7 @@ export function Home() {
           </dl>
           <Heat />
           <p className="muted small">A day counts when you complete a lesson, study {MIN_ACTIVE_SEC / 60} focused minutes, review 5 cards, submit an assignment or write a reflection. Opening the app doesn’t.</p>
-        </section>
+        </section>}
 
         <section className="card" aria-label="Up next">
           <p className="eyebrow">Up next</p>
@@ -216,7 +219,7 @@ export function Home() {
           )}
         </section>
 
-        <section className="card" aria-label="Recent activity">
+        {started && <section className="card" aria-label="Recent activity">
           <p className="eyebrow">Recent activity</p>
           {activity.length ? (
             <ul className="timeline">
@@ -232,7 +235,13 @@ export function Home() {
               })}
             </ul>
           ) : <div className="empty small">Your completed lessons, notes and captures will appear here.</div>}
-        </section>
+        </section>}
+        {!started && (
+          <section className="card" aria-label="Getting started">
+            <p className="eyebrow">Your progress will show here</p>
+            <p className="muted">Study time, your streak and recent activity appear after your first lesson, review or focus session.</p>
+          </section>
+        )}
       </div>
     </div>
   );

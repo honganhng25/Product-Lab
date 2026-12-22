@@ -46,6 +46,8 @@ export function locate(lessonId: string): Flat | undefined {
   const stage = module && get('stages', module.stageId);
   return lesson && module && stage ? { lesson, module, stage } : undefined;
 }
+export const BACKGROUNDS = ['Student', 'Working in another field', 'Already in a product role'];
+export const AIMS = ['Get a PM internship', 'Move into a PM job', 'Do my current job better', 'Just exploring'];
 export const settings = (): Doc => ({ dailyGoalMin: 30, theme: 'system', ...(get('meta', 'settings') || {}), id: 'settings' });
 export const setSetting = (fields: Record<string, any>) => patch('meta', 'settings', fields);
 export function currentCourse(): Doc | undefined {
