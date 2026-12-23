@@ -1,9 +1,26 @@
+/// <reference types="vite/client" />
 // Google sign-in and per-user cloud storage on Firebase.
 // Every signed-in person gets a private space at users/{uid}/{collection}/{id} in Firestore.
 // The Firebase SDK is loaded only when a config is present, so other builds stay small.
 import { firebaseConfig } from './firebase-config';
 
-export const cloudConfigured = !!(firebaseConfig.apiKey && firebaseConfig.projectId);
+/**
+ * Keeps Google Sign-In off during this AI Studio preview session while keeping it
+ * enabled for GitHub Pages / production deployments.
+ */
+export function shouldEnableGoogleSignIn(isDev: boolean, hostname: string): boolean {
+  if (isDev) return false;
+  if (/^ais-(dev|pre)-.*\.run\.app$/i.test(hostname)) return false;
+  return true;
+}
+
+const isDevBuild = Boolean(import.meta.env && import.meta.env.DEV);
+const currentHost = typeof window !== 'undefined' ? window.location.hostname : '';
+
+export const GOOGLE_SIGN_IN_ENABLED = shouldEnableGoogleSignIn(isDevBuild, currentHost);
+
+export const cloudConfigured =
+  GOOGLE_SIGN_IN_ENABLED && !!(firebaseConfig.apiKey && firebaseConfig.projectId);
 
 export type CloudUser = { uid: string; name: string; email: string; photo: string };
 
