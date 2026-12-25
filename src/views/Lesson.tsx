@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, Bookmark, Check, CheckCircle2, Clock, ExternalLink, Map as MapIcon, Pencil, Quote, Layers, Circle } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Bookmark, Check, CheckCircle2, Clock, ExternalLink, Pencil, Quote, Layers, Circle } from 'lucide-react';
 import { addCard } from '../srs';
 import { all, get, patch, put, Doc } from '../store';
 import { Bar, useApp, useDebounced, Modal } from '../lib';
@@ -11,10 +11,7 @@ import { PanelResizer } from '../components/PanelResizer';
 import { CompletionConfetti, type ConfettiBurst } from '../components/CompletionConfetti';
 import { quoteToHtml, toEditorHtml, type SaveStatus } from '../richText';
 import type { VideoProgressEntry } from '../videoProgress';
-import {
-  resolveNextLessonAction,
-  shouldTriggerCelebration,
-} from '../lessonCompletion';
+import { shouldTriggerCelebration } from '../lessonCompletion';
 import {
   clampNotesWidth,
   clearSavedNotesWidth,
@@ -63,7 +60,7 @@ function LessonView({ lessonId }: { lessonId: string }) {
   const flat = flatLessons(stage.courseId);
   const idx = flat.findIndex((f) => f.lesson.id === lessonId);
   const prev = flat[idx - 1];
-  const nextAction = useMemo(() => resolveNextLessonAction(flat as any, lessonId), [flat, lessonId]);
+  const next = flat[idx + 1];
   const prog = get('progress', lessonId) || { id: lessonId };
   const done = !!prog.completedAt;
   const [editing, setEditing] = useState(false);
@@ -383,67 +380,46 @@ function LessonView({ lessonId }: { lessonId: string }) {
             <footer className="lesson-foot">
               <button
                 type="button"
-                className="btn"
+                className="btn lesson-foot-prev"
                 disabled={!prev}
                 onClick={() => prev && goToLessonTop(prev.lesson.id)}
               >
                 <ArrowLeft size={15} aria-hidden="true" /> Previous
               </button>
 
-              <div className="lesson-foot-actions">
-                {!done ? (
-                  <button
-                    ref={completeBtnRef}
-                    type="button"
-                    className="btn primary completion-btn"
-                    data-testid="mark-complete-btn"
-                    data-state="incomplete"
-                    onClick={() => handleToggleComplete(true)}
-                  >
+              <button
+                ref={completeBtnRef}
+                type="button"
+                className={`btn lesson-foot-complete completion-btn ${done ? 'is-completed' : 'primary'} ${justCompleted ? 'is-celebrating' : ''}`}
+                data-testid="mark-complete-btn"
+                data-state={done ? 'completed' : 'incomplete'}
+                aria-pressed={done}
+                title={done ? 'Completed — click to mark as not completed' : undefined}
+                onClick={() => handleToggleComplete(!done)}
+              >
+                {done ? (
+                  <>
+                    <CheckCircle2 size={15} className="completion-check-icon" aria-hidden="true" />
+                    <span>Completed</span>
+                  </>
+                ) : (
+                  <>
                     <Check size={15} aria-hidden="true" />
                     <span>Mark as complete</span>
-                  </button>
-                ) : (
-                  <div className="lesson-complete-pair" data-testid="lesson-complete-pair">
-                    <button
-                      ref={completeBtnRef}
-                      type="button"
-                      className={`btn completion-btn is-completed ${justCompleted ? 'is-celebrating' : ''}`}
-                      data-testid="mark-complete-btn"
-                      data-state="completed"
-                      aria-pressed="true"
-                      title="Completed — click to mark as not completed"
-                      onClick={() => handleToggleComplete(false)}
-                    >
-                      <CheckCircle2 size={15} className="completion-check-icon" aria-hidden="true" />
-                      <span>Completed</span>
-                    </button>
-
-                    {nextAction.kind === 'next-lesson' ? (
-                      <button
-                        type="button"
-                        className={`btn primary next-lesson-btn ${justCompleted ? 'reveal-in' : ''}`}
-                        data-testid="next-lesson-btn"
-                        title={`Up next: ${nextAction.title}`}
-                        onClick={() => goToLessonTop(nextAction.lessonId)}
-                      >
-                        <span>Next Lesson</span>
-                        <ArrowRight size={15} aria-hidden="true" />
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        className={`btn primary next-lesson-btn ${justCompleted ? 'reveal-in' : ''}`}
-                        data-testid="back-to-curriculum-btn"
-                        onClick={() => app.go({ view: 'curriculum' })}
-                      >
-                        <MapIcon size={15} aria-hidden="true" />
-                        <span>Back to Curriculum</span>
-                      </button>
-                    )}
-                  </div>
+                  </>
                 )}
-              </div>
+              </button>
+
+              <button
+                type="button"
+                className="btn lesson-foot-next"
+                data-testid="next-lesson-btn"
+                disabled={!next}
+                title={next ? `Next: ${next.lesson.title}` : undefined}
+                onClick={() => next && goToLessonTop(next.lesson.id)}
+              >
+                Next <ArrowRight size={15} aria-hidden="true" />
+              </button>
             </footer>
           )}
         </article>
