@@ -4,7 +4,7 @@ import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import { noteByTitle } from './model';
 
-export type Route = { view: string; lessonId?: string; highlightId?: string; jumpNonce?: number; noteId?: string; tab?: string; id?: string };
+export type Route = { view: string; lessonId?: string; highlightId?: string; jumpNonce?: number; scrollToTop?: boolean; noteId?: string; tab?: string; id?: string };
 export type Confirm = { title: string; body?: string; action: string; danger?: boolean; onYes: () => void };
 export type ToastAction = { label: string; run: () => void };
 export type AppApi = {

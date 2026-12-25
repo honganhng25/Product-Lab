@@ -448,7 +448,49 @@ body.notes-resizing iframe {
 .lesson-titlebar { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .lesson-meta { display: flex; flex-wrap: wrap; gap: 6px 16px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
 .lesson-meta .ok { color: var(--accent); }
-.lesson-foot { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-top: 24px; padding-top: 18px; border-top: 1px solid var(--line); }
+.lesson-foot { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 24px; padding-top: 18px; border-top: 1px solid var(--line); }
+.lesson-foot-actions { display: flex; align-items: center; justify-content: flex-end; gap: 10px; flex-wrap: wrap; }
+.lesson-complete-pair { display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.completion-btn { transition: background-color .16s ease, border-color .16s ease, color .16s ease, transform .14s ease; }
+.completion-btn:active { transform: scale(0.98); }
+.completion-btn.is-completed {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+  color: var(--accent);
+  font-weight: 500;
+}
+.completion-btn.is-completed:hover {
+  background: color-mix(in srgb, var(--accent) 16%, var(--accent-soft));
+  border-color: var(--accent);
+}
+.completion-btn.is-celebrating .completion-check-icon {
+  animation: completionCheckPop 360ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.next-lesson-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.next-lesson-btn.reveal-in {
+  animation: nextLessonReveal 210ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+.completion-confetti-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  pointer-events: none;
+  z-index: 65;
+}
+@keyframes completionCheckPop {
+  0% { transform: scale(0.6); }
+  55% { transform: scale(1.22); }
+  100% { transform: scale(1); }
+}
+@keyframes nextLessonReveal {
+  from { opacity: 0; transform: translateX(-10px); }
+  to { opacity: 1; transform: translateX(0); }
+}
 .outline-empty { align-items: flex-start; }
 .panel-title { font-size: 14px; font-weight: 600; }
 .notes-area { flex: 1; min-height: 240px; resize: none !important; background: var(--bg); }

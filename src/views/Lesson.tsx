@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, Bookmark, Check, CheckCircle2, Clock, ExternalLink, Pencil, Quote, Undo2, Layers, Circle } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Bookmark, Check, CheckCircle2, Clock, ExternalLink, Map as MapIcon, Pencil, Quote, Layers, Circle } from 'lucide-react';
 import { addCard } from '../srs';
 import { all, get, patch, put, Doc } from '../store';
 import { Bar, useApp, useDebounced, Modal } from '../lib';
@@ -8,8 +8,13 @@ import { FirstGuess, CheckBack, itemsFor } from './Recall';
 import { RichTextEditor, type RichTextEditorHandle } from '../components/RichTextEditor';
 import { LessonVideoSection } from '../components/LessonVideoPlayer';
 import { PanelResizer } from '../components/PanelResizer';
+import { CompletionConfetti, type ConfettiBurst } from '../components/CompletionConfetti';
 import { quoteToHtml, toEditorHtml, type SaveStatus } from '../richText';
 import type { VideoProgressEntry } from '../videoProgress';
+import {
+  resolveNextLessonAction,
+  shouldTriggerCelebration,
+} from '../lessonCompletion';
 import {
   clampNotesWidth,
   clearSavedNotesWidth,
@@ -25,7 +30,21 @@ import {
 
 export function Lesson() {
   const app = useApp();
-  const target = app.route.lessonId ? locate(app.route.lessonId) : resumeTarget();
+  // Lock the resolved lesson id so marking the current lesson complete never triggers
+  // an unintended auto-redirect via resumeTarget() when route.lessonId is omitted.
+  const [pinnedLessonId, setPinnedLessonId] = useState<string | undefined>(
+    () => app.route.lessonId || resumeTarget()?.lesson.id,
+  );
+  useEffect(() => {
+    if (app.route.lessonId) {
+      setPinnedLessonId(app.route.lessonId);
+    } else if (!pinnedLessonId || !locate(pinnedLessonId)) {
+      setPinnedLessonId(resumeTarget()?.lesson.id);
+    }
+  }, [app.route.lessonId, pinnedLessonId]);
+
+  const activeId = app.route.lessonId || pinnedLessonId;
+  const target = activeId ? locate(activeId) : resumeTarget();
   if (!target) {
     return (
       <div className="page"><div className="card empty">
@@ -43,7 +62,8 @@ function LessonView({ lessonId }: { lessonId: string }) {
   const course = currentCourse()!;
   const flat = flatLessons(stage.courseId);
   const idx = flat.findIndex((f) => f.lesson.id === lessonId);
-  const prev = flat[idx - 1], next = flat[idx + 1];
+  const prev = flat[idx - 1];
+  const nextAction = useMemo(() => resolveNextLessonAction(flat as any, lessonId), [flat, lessonId]);
   const prog = get('progress', lessonId) || { id: lessonId };
   const done = !!prog.completedAt;
   const [editing, setEditing] = useState(false);
@@ -51,7 +71,11 @@ function LessonView({ lessonId }: { lessonId: string }) {
   const paneRef = useRef<HTMLDivElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const outlineRef = useRef<HTMLElement>(null);
+  const completeBtnRef = useRef<HTMLButtonElement>(null);
   const [readPct, setReadPct] = useState(0);
+  const [confettiBurst, setConfettiBurst] = useState<ConfettiBurst | null>(null);
+  const [justCompleted, setJustCompleted] = useState(false);
+  const celebrateTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Resizable "My notes" panel state (persisted in localStorage, disabled on <= 900px)
   const [customNotesWidth, setCustomNotesWidth] = useState<number | null>(() => loadSavedNotesWidth());
@@ -141,18 +165,98 @@ function LessonView({ lessonId }: { lessonId: string }) {
     return () => { clearInterval(iv); evs.forEach((e) => window.removeEventListener(e, mark, { capture: true } as any)); addSeconds(lessonId, acc); };
   }, [lessonId]);
 
-  // Save and restore the reading position.
+  // Save and restore the reading position, with guaranteed instant scroll-to-top on lesson transition.
   const scroller = () => {
     const pane = paneRef.current, wrap = wrapRef.current;
     return pane && pane.scrollHeight > pane.clientHeight + 4 ? pane : wrap;
   };
+  const resetLessonScrollTop = useCallback(() => {
+    if (paneRef.current) paneRef.current.scrollTop = 0;
+    if (wrapRef.current) wrapRef.current.scrollTop = 0;
+    const content = wrapRef.current?.closest('.content');
+    if (content) content.scrollTop = 0;
+    window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
+    setReadPct(0);
+  }, []);
+
   const [savePos] = useDebounced((frac: number) => patch('progress', lessonId, { scroll: frac }), 900);
   useLayoutEffect(() => {
     if (app.route.highlightId) return;
+    if (app.route.scrollToTop) {
+      resetLessonScrollTop();
+      const raf = requestAnimationFrame(resetLessonScrollTop);
+      return () => cancelAnimationFrame(raf);
+    }
     const p = get('progress', lessonId);
     const frac = p?.completedAt ? 0 : p?.scroll || 0; // a finished lesson reopens at the top
-    requestAnimationFrame(() => { const el = scroller(); if (el && frac) el.scrollTop = frac * (el.scrollHeight - el.clientHeight); });
-  }, [lessonId, editing]);
+    if (!frac) {
+      resetLessonScrollTop();
+      return;
+    }
+    const raf = requestAnimationFrame(() => {
+      const el = scroller();
+      if (el) el.scrollTop = frac * (el.scrollHeight - el.clientHeight);
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [lessonId, editing, app.route.scrollToTop, app.route.jumpNonce, resetLessonScrollTop]);
+
+  // Keep the active lesson visible in the left outline when advancing across modules/stages.
+  useEffect(() => {
+    const activeItem = outlineRef.current?.querySelector<HTMLElement>('.outline-item.active');
+    activeItem?.scrollIntoView({ block: 'nearest' });
+  }, [lessonId]);
+
+  useEffect(() => {
+    return () => {
+      if (celebrateTimerRef.current) clearTimeout(celebrateTimerRef.current);
+    };
+  }, []);
+
+  const handleToggleComplete = useCallback(
+    (nextDone: boolean) => {
+      const wasDone = done;
+      const reducedMotion =
+        typeof window !== 'undefined' &&
+        (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false);
+
+      setComplete(lessonId, nextDone);
+
+      if (nextDone) {
+        setJustCompleted(true);
+        if (celebrateTimerRef.current) clearTimeout(celebrateTimerRef.current);
+        celebrateTimerRef.current = setTimeout(() => {
+          setJustCompleted(false);
+          celebrateTimerRef.current = null;
+        }, 520);
+
+        if (shouldTriggerCelebration(wasDone, true, reducedMotion)) {
+          const rect = completeBtnRef.current?.getBoundingClientRect();
+          const x = rect ? rect.left + rect.width / 2 : window.innerWidth / 2;
+          const y = rect ? rect.top + 6 : window.innerHeight * 0.78;
+          setConfettiBurst({ id: Date.now(), x, y });
+        }
+        app.toast('Lesson completed');
+      } else {
+        setJustCompleted(false);
+        setConfettiBurst(null);
+      }
+    },
+    [done, lessonId, app],
+  );
+
+  const clearConfetti = useCallback(() => setConfettiBurst(null), []);
+
+  const goToLessonTop = useCallback(
+    (targetLessonId: string) => {
+      app.go({
+        view: 'lesson',
+        lessonId: targetLessonId,
+        scrollToTop: true,
+        jumpNonce: Date.now(),
+      });
+    },
+    [app],
+  );
   const onScroll = (e: React.UIEvent<HTMLDivElement>) => {
     const el = e.currentTarget;
     if (el !== scroller() || editing) return;
@@ -187,7 +291,7 @@ function LessonView({ lessonId }: { lessonId: string }) {
           <div key={m.id} className="outline-module">
             <div className="outline-title">{m.title}</div>
             {lessonsOf(m.id).map((l) => (
-              <button key={l.id} className={`outline-item ${l.id === lessonId ? 'active' : ''}`} aria-current={l.id === lessonId ? 'true' : undefined} onClick={() => app.go({ view: 'lesson', lessonId: l.id })}>
+              <button key={l.id} className={`outline-item ${l.id === lessonId ? 'active' : ''}`} aria-current={l.id === lessonId ? 'true' : undefined} onClick={() => goToLessonTop(l.id)}>
                 <span className={`dot ${isDone(l.id) ? 'done' : get('progress', l.id)?.lastOpenedAt ? 'started' : ''}`}>{isDone(l.id) && <Check size={10} />}</span>
                 <span>{l.title}</span>
               </button>
@@ -277,11 +381,69 @@ function LessonView({ lessonId }: { lessonId: string }) {
 
           {!editing && (
             <footer className="lesson-foot">
-              <button className="btn" disabled={!prev} onClick={() => prev && app.go({ view: 'lesson', lessonId: prev.lesson.id })}><ArrowLeft size={15} /> Previous</button>
-              {done
-                ? <button className="btn" onClick={() => setComplete(lessonId, false)}><Undo2 size={15} /> Mark as not completed</button>
-                : <button className="btn primary" onClick={() => { setComplete(lessonId, true); app.toast('Lesson completed'); }}><Check size={15} /> Mark as complete</button>}
-              <button className="btn" disabled={!next} onClick={() => next && app.go({ view: 'lesson', lessonId: next.lesson.id })}>Next <ArrowRight size={15} /></button>
+              <button
+                type="button"
+                className="btn"
+                disabled={!prev}
+                onClick={() => prev && goToLessonTop(prev.lesson.id)}
+              >
+                <ArrowLeft size={15} aria-hidden="true" /> Previous
+              </button>
+
+              <div className="lesson-foot-actions">
+                {!done ? (
+                  <button
+                    ref={completeBtnRef}
+                    type="button"
+                    className="btn primary completion-btn"
+                    data-testid="mark-complete-btn"
+                    data-state="incomplete"
+                    onClick={() => handleToggleComplete(true)}
+                  >
+                    <Check size={15} aria-hidden="true" />
+                    <span>Mark as complete</span>
+                  </button>
+                ) : (
+                  <div className="lesson-complete-pair" data-testid="lesson-complete-pair">
+                    <button
+                      ref={completeBtnRef}
+                      type="button"
+                      className={`btn completion-btn is-completed ${justCompleted ? 'is-celebrating' : ''}`}
+                      data-testid="mark-complete-btn"
+                      data-state="completed"
+                      aria-pressed="true"
+                      title="Completed — click to mark as not completed"
+                      onClick={() => handleToggleComplete(false)}
+                    >
+                      <CheckCircle2 size={15} className="completion-check-icon" aria-hidden="true" />
+                      <span>Completed</span>
+                    </button>
+
+                    {nextAction.kind === 'next-lesson' ? (
+                      <button
+                        type="button"
+                        className={`btn primary next-lesson-btn ${justCompleted ? 'reveal-in' : ''}`}
+                        data-testid="next-lesson-btn"
+                        title={`Up next: ${nextAction.title}`}
+                        onClick={() => goToLessonTop(nextAction.lessonId)}
+                      >
+                        <span>Next Lesson</span>
+                        <ArrowRight size={15} aria-hidden="true" />
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className={`btn primary next-lesson-btn ${justCompleted ? 'reveal-in' : ''}`}
+                        data-testid="back-to-curriculum-btn"
+                        onClick={() => app.go({ view: 'curriculum' })}
+                      >
+                        <MapIcon size={15} aria-hidden="true" />
+                        <span>Back to Curriculum</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
             </footer>
           )}
         </article>
@@ -298,6 +460,7 @@ function LessonView({ lessonId }: { lessonId: string }) {
       />
 
       <LessonNotes lesson={lesson} paneRef={paneRef} />
+      <CompletionConfetti burst={confettiBurst} onDone={clearConfetti} />
     </div>
   );
 }
