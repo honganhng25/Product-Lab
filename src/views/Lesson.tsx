@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, ArrowRight, Bookmark, Check, CheckCircle2, Clock, ExternalLink, Pencil, Quote, Undo2, Layers, Circle } from 'lucide-react';
 import { addCard } from '../srs';
 import { all, get, patch, put, Doc } from '../store';
@@ -7,8 +7,17 @@ import { HighlightableLesson } from '../components/HighlightableLesson';
 import { FirstGuess, CheckBack, itemsFor } from './Recall';
 import { RichTextEditor, type RichTextEditorHandle } from '../components/RichTextEditor';
 import { LessonVideoSection } from '../components/LessonVideoPlayer';
+import { PanelResizer } from '../components/PanelResizer';
 import { quoteToHtml, toEditorHtml, type SaveStatus } from '../richText';
 import type { VideoProgressEntry } from '../videoProgress';
+import {
+  clampNotesWidth,
+  clearSavedNotesWidth,
+  computeNotesResizeBounds,
+  isHorizontalResizeEnabled,
+  loadSavedNotesWidth,
+  saveNotesWidth,
+} from '../notesResize';
 import {
   addSeconds, createNote, currentCourse, flatLessons, fmtMin, isDone, lessonsOf, locate, modulesOf, noteByTitle, pct,
   resumeTarget, setComplete, setSetting, stageLessons, stagesOf, wordCount,
@@ -41,7 +50,77 @@ function LessonView({ lessonId }: { lessonId: string }) {
   const [outlineStage, setOutlineStage] = useState(stage.id);
   const paneRef = useRef<HTMLDivElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
+  const outlineRef = useRef<HTMLElement>(null);
   const [readPct, setReadPct] = useState(0);
+
+  // Resizable "My notes" panel state (persisted in localStorage, disabled on <= 900px)
+  const [customNotesWidth, setCustomNotesWidth] = useState<number | null>(() => loadSavedNotesWidth());
+  const [notesDragging, setNotesDragging] = useState(false);
+  const [notesResetting, setNotesResetting] = useState(false);
+  const resetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [layoutMetrics, setLayoutMetrics] = useState(() => ({
+    containerWidth: typeof window !== 'undefined' ? Math.max(900, window.innerWidth - 60) : 1380,
+    outlineWidth: 232,
+    viewportWidth: typeof window !== 'undefined' ? window.innerWidth : 1440,
+  }));
+
+  useEffect(() => {
+    const measure = () => {
+      const wrap = wrapRef.current;
+      const outline = outlineRef.current;
+      setLayoutMetrics({
+        containerWidth: wrap ? wrap.clientWidth : Math.max(900, window.innerWidth - 60),
+        outlineWidth: outline ? outline.getBoundingClientRect().width : 232,
+        viewportWidth: window.innerWidth,
+      });
+    };
+    measure();
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+    if (ro) {
+      if (wrapRef.current) ro.observe(wrapRef.current);
+      if (outlineRef.current) ro.observe(outlineRef.current);
+    }
+    window.addEventListener('resize', measure);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', measure);
+      if (resetTimerRef.current) clearTimeout(resetTimerRef.current);
+    };
+  }, []);
+
+  const resizeEnabled = isHorizontalResizeEnabled(layoutMetrics.viewportWidth);
+  const resizeBounds = useMemo(
+    () => computeNotesResizeBounds(layoutMetrics.containerWidth, layoutMetrics.outlineWidth),
+    [layoutMetrics.containerWidth, layoutMetrics.outlineWidth],
+  );
+  const effectiveNotesWidth = useMemo(() => {
+    if (customNotesWidth === null) return resizeBounds.defaultWidth;
+    return clampNotesWidth(customNotesWidth, resizeBounds).width;
+  }, [customNotesWidth, resizeBounds]);
+
+  const handleNotesResize = useCallback((nextWidth: number) => {
+    if (resetTimerRef.current) {
+      clearTimeout(resetTimerRef.current);
+      resetTimerRef.current = null;
+      setNotesResetting(false);
+    }
+    setCustomNotesWidth(nextWidth);
+  }, []);
+
+  const handleNotesResizeCommit = useCallback((finalWidth: number) => {
+    saveNotesWidth(finalWidth);
+  }, []);
+
+  const handleNotesReset = useCallback(() => {
+    clearSavedNotesWidth();
+    setNotesResetting(true);
+    setCustomNotesWidth(null);
+    if (resetTimerRef.current) clearTimeout(resetTimerRef.current);
+    resetTimerRef.current = setTimeout(() => {
+      setNotesResetting(false);
+      resetTimerRef.current = null;
+    }, 220);
+  }, []);
 
   // Remember this lesson as the place to resume.
   useEffect(() => {
@@ -91,8 +170,14 @@ function LessonView({ lessonId }: { lessonId: string }) {
   const stages = stagesOf(stage.courseId);
 
   return (
-    <div className="lesson" ref={wrapRef} onScroll={onScroll}>
-      <aside className="outline" aria-label="Course outline">
+    <div
+      className={`lesson ${notesDragging ? 'is-resizing-notes' : ''} ${notesResetting ? 'notes-resetting' : ''}`}
+      ref={wrapRef}
+      onScroll={onScroll}
+      style={resizeEnabled ? ({ '--notes-width': `${effectiveNotesWidth}px` } as React.CSSProperties) : undefined}
+      data-notes-width={effectiveNotesWidth}
+    >
+      <aside className="outline" ref={outlineRef} aria-label="Course outline">
         <button className="link back" onClick={() => app.go({ view: 'curriculum' })}><ArrowLeft size={14} /> {course.title}</button>
         <select className="input select" id="outline-stage" aria-label="Stage" value={outlineStage} onChange={(e) => setOutlineStage(e.target.value)}>
           {stages.map((s, i) => <option key={s.id} value={s.id}>{String(i).padStart(2, '0')} · {s.title}</option>)}
@@ -201,6 +286,16 @@ function LessonView({ lessonId }: { lessonId: string }) {
           )}
         </article>
       </div>
+
+      <PanelResizer
+        width={effectiveNotesWidth}
+        bounds={resizeBounds}
+        disabled={!resizeEnabled}
+        onResize={handleNotesResize}
+        onResizeCommit={handleNotesResizeCommit}
+        onReset={handleNotesReset}
+        onDraggingChange={setNotesDragging}
+      />
 
       <LessonNotes lesson={lesson} paneRef={paneRef} />
     </div>
